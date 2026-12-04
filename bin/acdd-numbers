@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Check the result references in one or more files.
+
+  acdd-numbers <file>...
+  acdd-numbers --root <folder> <file>...
+
+A result reference is a link whose text is a number and whose target names the
+row it came from:  [15.6](log/body.csv#date=2027-05-20&col=bodyfat_pct)
+
+Data files are looked up in the mission the file belongs to (found from the
+file's folder, then from the working directory), or in --root when given, or
+in the working directory when there is no mission.
+
+Exit 0: every reference resolves and matches. Exit 1: one line per problem on
+standard output. Exit 2: the check could not be done.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+USAGE = "usage: acdd-numbers [--root <folder>] <file>..."
+
+
+def stop(text):
+    print("acdd-numbers: %s" % text, file=sys.stderr)
+    return 2
+
+
+def main(argv):
+    root, files, options = None, [], True
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        if options and a == "--":
+            options = False
+        elif options and a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        elif options and a == "--root":
+            if not args:
+                return stop("--root needs a folder. " + USAGE)
+            root = args.pop(0)
+        elif options and a.startswith("--root="):
+            root = a[len("--root="):]
+        elif options and a.startswith("-") and a != "-":
+            return stop("unknown option %s. %s" % (a, USAGE))
+        else:
+            files.append(a)
+    if not files:
+        return stop("no file named. " + USAGE)
+    if root is not None and not os.path.isdir(root):
+        return stop("--root %s is not a folder" % root)
+
+    from acdd import mission, numbers
+
+    def root_for(path):
+        if root is not None:
+            return root
+        for start in (os.path.dirname(os.path.abspath(path)), os.getcwd()):
+            if os.path.isdir(start):
+                found = mission.find(start)
+                if found is not None:
+                    return str(found)
+        return os.getcwd()
+
+    problems = []
+    for path in files:
+        try:
+            where = root_for(path)
+        except mission.MissionError as e:
+            return stop("%s is tied to a mission that cannot be read: %s" % (path, e))
+        problems.extend(numbers.check_file(path, where, name=path))
+    for line in problems:
+        print(line)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

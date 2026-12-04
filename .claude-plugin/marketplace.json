@@ -1,0 +1,14 @@
+{
+  "name": "acdd",
+  "description": "The ACDD plugin, served from this repo's root.",
+  "owner": {
+    "name": "ACDD contributors"
+  },
+  "plugins": [
+    {
+      "name": "acdd",
+      "source": "./",
+      "description": "Keeps one goal on its footing across many agent sessions: a short index at session start, and two guards that ask before actions that cannot be taken back."
+    }
+  ]
+}

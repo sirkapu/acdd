@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""PreToolUse hook: stop and ask before something leaves the mission.
+
+Reads the hook's JSON on stdin. Outside a mission it prints nothing. Inside
+one it prints nothing for a call that may go ahead, and a permission decision
+(`ask` or `deny`) otherwise:
+
+  - a connector with no pointer, or an outward action no authorization covers: ask
+  - a secret in what is going out (the call, the files it names, the commits
+    a push would send): deny; a value that only looks like one by the name
+    beside it: ask, naming the file and line
+  - the same for a shell command that starts a network client or holds a URL,
+    outward or not, and for the address and prompt of a web fetch and the
+    words of a web search: a secret written into a plain request leaves with it
+  - a ship while the root check or a claiming desk's check is red: deny
+  - after this session has called a pointer marked `others-text: yes`, or
+    fetched or searched the web: an outward action a standing authorization
+    would have covered asks all the same, until a new session. The read itself
+    passes; it is noted in one small file per session in the mission's git
+    folder (acdd/read-<session id>.txt), and asks when that cannot be written.
+    A call this hook refuses is not noted, an unattended ask included. A call
+    it asks about is noted before the owner answers, because the hook is never
+    told the answer: a no there pauses the session all the same
+  - an ask in an unattended run (the session is in dontAsk or bypassPermissions
+    mode, or was started with ACDD_UNATTENDED=1): deny, and an ask file is
+    opened instead
+
+From a work repo tied to the mission by a .mission line, that repo's own
+`check`, desks/ and .env count as well as the mission's. A git worktree of
+such a repo, or of the mission, is governed the same way: the `check` and
+desks/ of the tree the session is in, and the .env of its main repo.
+
+Each ask and each refusal adds one line to .git/acdd/guard.log in the mission
+(date, guard, verdict, kind of call, pointer; nothing of the call itself),
+which `acdd-status --pilot` counts.
+
+It fails closed: anything it cannot do ends in exit code 2, which blocks the call.
+"""
+import os
+import sys
+import time
+import traceback
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+# The harness gives this hook 60 s; the checks get what is left of 45, so a slow
+# check is refused by name instead of the hook being cut off without a word.
+CHECK_BUDGET = 45
+
+
+def closed_goals(goals, auths):
+    """Goal names whose authorizations have lapsed: a goal with a result or a
+    closing date, and a goal an authorization names that has no file."""
+    closed = {g.slug for g in goals if g.closed is not None or g.result}
+    known = {g.slug for g in goals}
+    closed.update(a.goal for a in auths if a.goal and a.goal not in known)
+    return closed
+
+
+def secret_reason(hits):
+    where, line, name = hits[0]
+    more = " (and %d more)" % (len(hits) - 1) if len(hits) > 1 else ""
+    return ("ACDD refuses this because something that looks like a secret is about to leave: "
+            "%s in %s, line %d%s. Take it out and try again. If it is not a secret, the owner "
+            "can send this by hand." % (name, where, line, more))
+
+
+def maybe_reason(hits, already):
+    where, line, name = hits[0]
+    more = " (and %d more)" % (len(hits) - 1) if len(hits) > 1 else ""
+    reason = ("ACDD asks because something that may be a secret is about to leave: %s in %s, "
+              "line %d%s. This pattern goes by the name beside the value and can be wrong: "
+              "approve if it is not a secret, otherwise take it out." % (name, where, line, more))
+    return reason + (" Also: " + already if already else "")
+
+
+def main():
+    started = time.monotonic()
+    from datetime import date
+    from acdd import files, guard, hookio, mission, shipping
+
+    payload = hookio.read()
+    cwd = hookio.cwd(payload)
+    m = mission.find(cwd)
+    if m is None:
+        return 0
+    repo = mission.link(cwd)  # the work repo, when the session is in one
+    tool, tool_input = hookio.call(payload)
+
+    pointers, pointer_problems = files.load_pointers(m)
+    auths, auth_problems = files.load_auths(m)
+    goals, _ = files.load_goals(m)
+    today = date.today()
+    # Only the two lists the guard reads count here; a slip in a goal or an ask
+    # is shown by the index and does not make every command ask.
+    lists = (pointers, auths, pointer_problems + auth_problems, today, closed_goals(goals, auths))
+    # Text written by people the owner cannot name may be written to steer the
+    # agent. Once this session has read some, no standing authorization applies.
+    session = hookio.session(payload)
+    paused = hookio.read_from(m, session)
+    d = guard.decide(tool, tool_input, *lists, cwd=cwd, mission=m, resolve=os.path.realpath,
+                     paused=paused)
+    if d.verdict == "pass" and tool in guard.EDIT_TOOLS:
+        # once more with the path followed through any link, as guard-the-check does
+        real = os.path.realpath(cwd)
+        d = guard.decide(tool, hookio.resolved(tool_input, real), *lists, cwd=real, mission=m,
+                         resolve=os.path.realpath, paused=paused)
+    verdict, reason = d.verdict, d.reason
+    values = shipping.env_values(m, repo)
+    main = mission.main_folder(cwd)  # in a git worktree, the .env is in the main checkout
+    if main is not None:
+        values += [v for v in shipping.env_values(m, main) if v not in values]
+
+    if verdict != "deny":
+        hits = []
+        try:
+            if d.outward:
+                hits = shipping.outgoing_hits(tool, tool_input, cwd, values)
+            elif tool == "Bash":
+                # not outward (a plain GET changes nothing out there), and still a
+                # way for whatever is written into the request to leave
+                hits = shipping.find_secrets(
+                    shipping.network_parts(tool_input.get("command", ""), cwd), values)
+            elif tool in guard.WEB_TOOLS:
+                # the same through the web tools: the address, the prompt, the query
+                hits = shipping.find_secrets(shipping.web_parts(tool_input), values)
+        except shipping.ShippingError as e:
+            verdict, reason = "deny", "ACDD refuses this because it could not scan it: %s." % e
+        else:
+            sure = [hit for hit in hits if hit[2] != shipping.generic()]
+            if sure:
+                verdict, reason = "deny", secret_reason(sure)
+            elif hits:
+                # the one pattern that fires on ordinary code: a question, not a refusal
+                verdict, reason = "ask", maybe_reason(hits, reason if verdict == "ask" else "")
+
+    # An edit to a file run in place has not happened yet, so a check result
+    # says nothing about it; the checks run on the ship that follows.
+    if verdict != "deny" and d.ship and not d.edit:
+        left = CHECK_BUDGET - (time.monotonic() - started)
+        red = shipping.run_checks(m, shipping.changed_paths(tool, tool_input, cwd, m), budget=left,
+                                  repo=repo)
+        if red:
+            verdict = "deny"
+            reason = ("ACDD refuses this ship because a check is red or did not finish: %s. "
+                      "An authorization removes the prompt, not the check. A root check that needs "
+                      "more than about %d s cannot finish inside this hook: run `acdd-status --live` "
+                      "first (or ask the owner for /acdd:status --live). When the check then runs "
+                      "out of time here, that pass is accepted for the rest of the day, for the "
+                      "same commits with nothing changed since." % (", ".join(red), CHECK_BUDGET))
+
+    def nobody_answers(verdict, reason):
+        """In an unattended run an ask is a refusal, and an ask file."""
+        if verdict == "ask" and hookio.unattended(payload):
+            hookio.open_ask(m, d.pointer or "outward", tool, tool_input, reason, today,
+                            lambda text: shipping.looks_secret(text, values))
+            return "deny", hookio.UNATTENDED
+        return verdict, reason
+
+    verdict, reason = nobody_answers(verdict, reason)
+
+    # A call that may go ahead and brings such text back is noted, so that what
+    # follows in this session asks. A refused call reads nothing, and that
+    # includes the ask nobody was there to answer, which is why this comes
+    # after it. An attended ask is noted before the answer: see the top.
+    source = "the web" if tool in guard.WEB_TOOLS else ("pointer '%s'" % d.reads if d.reads else None)
+    if source and verdict != "deny" and paused is None:
+        try:
+            hookio.mark_read(m, session, source)
+        except OSError as e:
+            could_not = ("ACDD asks because it could not note that this session reads text from %s "
+                         "(%s). Without the note, standing authorizations stay in force after the "
+                         "read, so the owner confirms it." % (source, e.strerror or e))
+            reason = could_not + (" Also: " + reason if verdict == "ask" and reason else "")
+            verdict, reason = nobody_answers("ask", reason)
+
+    # counted by `acdd-status --pilot`; it cannot change the verdict
+    hookio.log(m, "outward", verdict, hookio.kind(tool, guard.EDIT_TOOLS), d.pointer, today)
+    hookio.emit(verdict, reason)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except BaseException:  # whatever went wrong, the call is blocked
+        traceback.print_exc()
+        sys.exit(2)
+    sys.exit(code)

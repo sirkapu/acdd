@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Print the mission's index.
+
+  acdd-status          the index, as text
+  acdd-status --hook   the same as a SessionStart hook answer; nothing at all
+                       when the session is not in a mission
+  acdd-status --live   also runs each pointer's proof and the root check
+  acdd-status --pilot  counts the asks and refusals in the guard log
+                       (.git/acdd/guard.log in the mission), by kind of call
+                       and verdict, and prints nothing else
+
+This script never blocks anything. In --hook mode it always exits 0, and if
+the index cannot be built it says so in the session, because a session with no
+index cannot tell whether the guards are running.
+"""
+import json
+import os
+import sys
+from datetime import date, datetime
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+FAILED = ("ACDD: the index could not be built (%s). The guards may not be running; "
+          "say so before any outward action.")
+# A mission that cannot be read is another matter: the guards do run, and they
+# block. The whole message is kept, since its end says what to put right.
+UNREAD = ("ACDD: this folder is tied to a mission that cannot be read: %s. Until that is put "
+          "right the two guards block every shell command, file edit, web call and connector "
+          "call made from here, and there is no index. Tell the owner this before anything else.")
+_MAX_WHY = 2000
+
+
+def context(text):
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                              "additionalContext": text}})
+
+
+def hook_cwd():
+    """The session's folder: from the hook's input when it gives one."""
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return os.getcwd()
+        payload = json.loads(sys.stdin.read())
+        cwd = payload.get("cwd") if isinstance(payload, dict) else None
+        if isinstance(cwd, str) and os.path.isdir(cwd):
+            return cwd
+    except (OSError, ValueError):
+        pass
+    return os.getcwd()
+
+
+def hook():
+    try:
+        from acdd import index, mission
+        cwd = hook_cwd()
+        m = mission.find(cwd)
+        if m is None:
+            return 0
+        out = context(index.build(m, date.today(), mission.link(cwd) or cwd))
+    except Exception as e:  # whatever went wrong, the session has to hear of it
+        why = " ".join(str(e).split())
+        if type(e).__name__ == "MissionError" and why:
+            out = context(UNREAD % why[:_MAX_WHY].rstrip("."))
+        else:
+            out = context(FAILED % (why[:300] or type(e).__name__))
+    print(out)
+    return 0
+
+
+NOT_LOGGED = ("Not in the log: calls that passed, calls blocked because a guard itself failed, and "
+              "whether the owner approved an ask. The guard is not told the answer; the session's "
+              "transcript shows whether the call then ran.")
+
+
+def pilot(m):
+    """The guard log, counted by kind of call and verdict."""
+    from acdd import hookio
+    got = hookio.log_counts(m)
+    if got is None:
+        where = hookio.log_path(m)
+        return ["ACDD: no guard log yet for the mission %s (%s). A line is added when a guard asks "
+                "or refuses." % (m, where if where else "it is in no git repo, and the log is kept "
+                                                         "in the git folder"), NOT_LOGGED]
+    lines = ["ACDD guard log: %s" % got["path"],
+             "%d lines, %s" % (got["lines"], "%s to %s" % (got["first"], got["last"])
+                               if got["lines"] else "no dates"),
+             "%-10s %5s %5s" % ("kind", "ask", "deny")]
+    for kind in hookio.KINDS:
+        lines.append("%-10s %5d %5d" % (kind, got["counts"].get((kind, "ask"), 0),
+                                        got["counts"].get((kind, "deny"), 0)))
+    if got["guards"]:
+        lines.append("by guard: " + ", ".join("%s %d" % (name, n) for name, n in sorted(got["guards"].items())))
+    if got["unread"]:
+        lines.append("%d lines could not be read and are not counted" % got["unread"])
+    return lines + [NOT_LOGGED]
+
+
+def main(argv):
+    flags = set(argv)
+    unknown = flags - {"--hook", "--live", "--pilot"}
+    if "--hook" in flags:
+        return hook()
+    if unknown:
+        print("acdd-status: unknown option %s (known: --hook, --live, --pilot)" % sorted(unknown)[0],
+              file=sys.stderr)
+        return 1
+    from acdd import index, mission
+    cwd = os.getcwd()
+    try:
+        m = mission.find(cwd)
+    except mission.MissionError as e:
+        print("ACDD: this folder is tied to a mission that cannot be read: %s." % e)
+        return 1
+    if m is None:
+        print("No mission here: no facts/pointers.md in %s or above it, and no .mission file." % cwd)
+        return 0
+    if "--pilot" in flags:
+        print("\n".join(pilot(m)))
+        return 0
+    live = index.run_live(m, datetime.now(), mission.link(cwd)) if "--live" in flags else None
+    print(index.build(m, date.today(), mission.link(cwd) or cwd))
+    if live is not None:
+        print("\nLIVE\n" + "\n".join(live))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Write the harness settings a mission needs.
+
+  acdd-settings              deny rules so the file tools cannot read .env or private/
+  acdd-settings --sandbox    the same, and turn the sandbox on with the hosts
+                             from facts/pointers.md as its allowed domains
+  acdd-settings --print      show the result and write nothing
+
+Run inside a mission. The rules go into `.claude/settings.json` at the mission
+root, the file the settings documentation names for shared project settings.
+From a work folder tied to its mission by a `.mission` file they go into the
+local file instead, `.claude/settings.local.json`, which the same page keeps
+to one person: the hosts come from the owner's pointers, and a shared file
+would hand them, and the sandbox, to everyone who clones the repo. There the
+mission's own `.env` and `private/`, and the work folder's, are also named by
+their full path, the local file is added to the repo's `.git/info/exclude`,
+and with --sandbox the mission folder is added to the folders sandboxed
+commands may write, since it lies outside the folder the session starts in.
+
+The local file is written where the harness keeps it, and that page says
+where: at the top of the git repository the folder is in, wherever in the
+repo a session starts. So when the work folder is one folder of a bigger
+repository (`.mission` below the top of the repo), the file is the one at the
+top, and every session in that repository reads it. Only the rules that name
+the mission's own paths are written there: `Read(./.env)` and
+`Read(./private/**)` follow the folder a session starts in, and would reach
+folders that are not the mission's. With --sandbox the sandbox is then on for
+every session in that repository, and the script says so. A local file an
+earlier run left in the work folder is named and left as it is, apart from
+being added to `.git/info/exclude` as well; the harness still reads it for a
+session started there.
+
+The page keeps the file in the starting folder in four cases, and so does
+this script: outside a git repository, when the top of the repository is the
+home folder, on Windows, and when the top or its `.git` or `.claude` entry is
+not the user's.
+
+From a git worktree, of a linked work repo or of the mission itself, the file
+is the local one at the main checkout's root: the same page says that is the
+one the harness uses in a worktree. It then holds for every session of that
+repo, in the main checkout and in each worktree. From a worktree of the
+mission the main folder is not added to what commands may write: a worktree
+is often a copy made so that a run cannot touch the real thing.
+
+Keys already in the file are kept, lists are added to, nothing is removed. A
+file that is not valid JSON is left as it is.
+
+Exit 0: written, or nothing to add. Exit 1: the file was left as it is, and
+why. Exit 2: not run in a mission, or an option it does not know.
+"""
+import json
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+USAGE = "usage: acdd-settings [--sandbox] [--print]"
+EXCLUDE = os.path.join(".git", "info", "exclude")
+WINDOWS = os.name == "nt"
+
+
+def say(text):
+    print("acdd-settings: %s" % text, file=sys.stderr)
+
+
+def load(path):
+    """(settings, None), or (None, why it was left alone). No file is {}."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except FileNotFoundError:
+        return {}, None
+    except OSError as e:
+        return None, "%s cannot be read (%s)" % (path, e.strerror or e)
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return None, "%s is not UTF-8 text, so it was left as it is" % path
+    if not text.strip():
+        return {}, None
+    try:
+        return json.loads(text), None
+    except ValueError as e:
+        return None, "%s is not valid JSON (%s), so it was left as it is. Fix it and run this again" % (path, e)
+
+
+def write(path, text):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".settings-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def mine(path):
+    """True when `path` is there and is the user's."""
+    try:
+        return os.lstat(path).st_uid == os.getuid()
+    except (OSError, AttributeError):
+        return False
+
+
+def local_folder(start):
+    """(the folder whose `.claude/settings.local.json` the harness uses for a
+    session started in `start`, the top of the git repository `start` is in or
+    None when it is in none).
+
+    The settings page: started in a sub-folder of a repository, the harness
+    reads and writes that file at the top of the repository. It keeps it in
+    the starting folder outside a repository, when the top is the home folder,
+    on Windows, and when the top or its `.git` or `.claude` entry is not the
+    user's."""
+    start = os.path.abspath(start)
+    top = start
+    while not os.path.lexists(os.path.join(top, ".git")):
+        parent = os.path.dirname(top)
+        if parent == top:
+            return start, None
+        top = parent
+    if WINDOWS or os.path.realpath(top) == os.path.realpath(os.path.expanduser("~")):
+        return start, top
+    entries = [top, os.path.join(top, ".git")]
+    if os.path.lexists(os.path.join(top, ".claude")):
+        entries.append(os.path.join(top, ".claude"))
+    if not all(mine(entry) for entry in entries):
+        return start, top
+    return top, top
+
+
+def exclude(top, path):
+    """Add `path` to .git/info/exclude of the repository whose top is `top`,
+    as a line that names it from there. False when that cannot be done."""
+    rel = os.path.relpath(path, top).replace(os.sep, "/")
+    if rel.startswith("../") or rel[:1] in "#!" or any(ch in rel for ch in "*?[\\"):
+        return False  # a line git would read as a pattern, or as no path at all
+    target = os.path.join(top, EXCLUDE)
+    if not os.path.isdir(os.path.join(top, ".git")):
+        return False
+    try:
+        try:
+            with open(target, encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = ""
+        if rel in text.splitlines():
+            return True
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "a", encoding="utf-8") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + rel + "\n")
+        return True
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
+def main(argv):
+    sandbox = show = False
+    for a in argv:
+        if a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        if a == "--sandbox":
+            sandbox = True
+        elif a == "--print":
+            show = True
+        else:
+            say("unknown argument %s. %s" % (a, USAGE))
+            return 2
+
+    from acdd import files, mission, settings
+
+    try:
+        m = mission.find(os.getcwd())
+        work = mission.link(os.getcwd())
+    except mission.MissionError as e:
+        say("this folder is tied to a mission that cannot be read: %s" % e)
+        return 2
+    if m is None:
+        say("no mission here (no facts/pointers.md in this folder or above it), so nothing was written")
+        return 2
+
+    hosts, extra, writable = [], [], []
+    if sandbox:
+        pointers, problems = files.load_pointers(m)
+        if problems:
+            say("facts/pointers.md has lines that could not be read, so the list of hosts would be "
+                "incomplete and the sandbox was not turned on. First: %s" % problems[0])
+            return 1
+        hosts = settings.hosts(pointers)
+        skipped = settings.left_out(pointers)
+    else:
+        skipped = []
+
+    try:
+        main = mission.main_folder(os.getcwd())
+    except mission.MissionError:
+        main = None
+    relative, top, home = True, None, None
+    if work is not None:
+        # What git does not track (.env, private/, this file) is in the main
+        # checkout, not in a worktree of it.
+        home = str(main if main is not None else work)
+        # The harness keeps one local file for a whole repository, at its top.
+        folder, top = local_folder(home)
+        rel = settings.LOCAL
+        extra = settings.deny_for(m)
+        extra += [rule for rule in settings.deny_for(home) if rule not in extra]
+        # Above the work folder, sessions of other folders read the file too.
+        relative = os.path.realpath(folder) == os.path.realpath(home)
+        # a worktree of the mission itself is a copy: its commands stay in it
+        writable = [] if main is not None and os.path.realpath(str(main)) == os.path.realpath(str(m)) \
+            else [str(m)]
+    else:
+        folder, rel = str(m), settings.SHARED
+    path = os.path.join(folder, *rel.split("/"))
+
+    before, problem = load(path)
+    if problem:
+        say(problem)
+        return 1
+    try:
+        after = settings.merge(before, hosts, sandbox, extra_deny=extra, allow_write=writable,
+                               relative=relative)
+    except settings.SettingsError as e:
+        say("%s: %s. The file was left as it is" % (path, e))
+        return 1
+
+    text = json.dumps(after, indent=2, ensure_ascii=False) + "\n"
+    if show:
+        sys.stdout.write(text)
+        return 0
+
+    if after != before or not os.path.isfile(path):
+        try:
+            write(path, text)
+        except OSError as e:
+            say("%s could not be written (%s). With the sandbox on, the harness keeps shell commands "
+                "from writing its settings files, so this run needs the owner's yes to run outside it"
+                % (path, e.strerror or e))
+            return 1
+        print("wrote %s" % path)
+    else:
+        print("%s already holds these settings; nothing was changed" % path)
+    private = [path]  # what is kept out of git
+    if work is not None and main is not None:
+        print("this is the main checkout's local file, the one the harness uses in a worktree; "
+              "it holds for every session of that repo")
+    if not relative:
+        print("this is the local file at the top of the repository this folder is in, where the "
+              "harness keeps it: every session in %s reads it, so only the rules that name the "
+              "mission's own paths were written" % top)
+        earlier = os.path.join(home, *rel.split("/"))
+        if os.path.isfile(earlier):
+            print("an earlier run left %s: the harness still reads it for a session started in "
+                  "that folder, and nothing in it was moved or changed" % earlier)
+            private.append(earlier)  # it names the mission, and may hold its hosts
+    print("deny rules: %s" % ", ".join((list(settings.DENY) if relative else []) + extra))
+    if sandbox:
+        print("sandbox on%s; allowed domains from the pointers: %s"
+              % ("" if relative else " for every session in %s" % top, ", ".join(hosts) or "none"))
+        if writable:
+            print("commands may also write in the mission folder: %s" % writable[0])
+        for host in skipped:
+            print("left out, the sandbox has no form for it: host:%s (it will ask on that host)" % host)
+    for kept in private if top is not None else ():
+        if not exclude(top, kept):
+            print("add %s to .git/info/exclude of %s by hand: it could not be done here"
+                  % (os.path.relpath(kept, top).replace(os.sep, "/"), top))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

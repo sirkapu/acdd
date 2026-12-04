@@ -1,0 +1,116 @@
+#!/usr/bin/env python3
+"""PreToolUse hook: ask before a change to what the guards themselves rely on.
+
+That is any `check` file, facts/pointers.md, facts/authorizations.md, a
+.mission line, the harness settings files (.claude/settings.json and
+.claude/settings.local.json, which hold the deny rules and the sandbox), the
+plugin's own files, .git/hooks, .git/acdd (the last check
+result, the notes that a session read other people's text, the guard log;
+the prompt says which, and what removing a note does), and files a pointer
+lists as acting unattended. The agent these guard also writes them, which is why the owner
+confirms. Reads the hook's JSON on stdin; prints nothing outside a mission and
+for any other call. In an unattended run it refuses and opens an ask instead.
+Each ask and each refusal adds one line to .git/acdd/guard.log in the mission.
+
+One case has a way that needs no yes. A Write of the check at the top of the
+folder the session is in (the mission, or the linked work folder), where
+there is none yet, is what bin/acdd-first-check does unasked from that
+session: a first check adds a gate and takes none away. The prompt names that
+script, and in an unattended run the Write is refused with the script's name
+and no ask is opened, since nothing there waits on the owner. A first check
+made any other way (a shell redirect, a check elsewhere) asks as before.
+
+It fails closed: anything it cannot do ends in exit code 2, which blocks the call.
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+PATH_KEYS = ("file_path", "notebook_path", "path")
+
+
+def resolved(tool_input, cwd):
+    """The same edit with its path followed through any link, so that a link
+    to a guarded file is seen as that file."""
+    out = dict(tool_input)
+    for key in PATH_KEYS:
+        value = out.get(key)
+        if isinstance(value, str) and value.strip():
+            path = os.path.expanduser(value.strip())
+            out[key] = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+    return out
+
+
+FIRST = ("There is no check there yet, and a first one needs no yes: run `\"%s\" '<command>'` "
+         "with the commands that have to pass, each as one argument. It writes the file only "
+         "when they pass, and never changes a check that is there.")
+
+
+def first_check(tool, tool_input, cwd, top):
+    """True when the call writes a check that is not there yet at `top`: the
+    one file bin/acdd-first-check would write, run from this session."""
+    if tool != "Write":
+        return False
+    for key in PATH_KEYS:
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            path = os.path.expanduser(value.strip())
+            path = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+            return (not os.path.lexists(path) and os.path.basename(path) == "check"
+                    and os.path.dirname(path) == os.path.realpath(str(top)))
+    return False
+
+
+def main():
+    from datetime import date
+    from acdd import files, guard, hookio, mission, shipping
+
+    payload = hookio.read()
+    cwd = hookio.cwd(payload)
+    m = mission.find(cwd)
+    if m is None:
+        return 0
+    tool, tool_input = hookio.call(payload)
+
+    pointers, _ = files.load_pointers(m)
+    d = guard.decide_check_edit(tool, tool_input, m, pointers, cwd=cwd)
+    if d.verdict == "pass" and tool in guard.EDIT_TOOLS:
+        real = os.path.realpath(cwd)
+        d = guard.decide_check_edit(tool, resolved(tool_input, real), m, pointers,
+                                    plugin_root=os.path.realpath(guard.PLUGIN_ROOT), cwd=real)
+    verdict, reason = d.verdict, d.reason
+
+    work = mission.link(cwd)
+    if verdict == "ask" and first_check(tool, tool_input, os.path.realpath(cwd),
+                                        work if work is not None else m):
+        first = FIRST % os.path.join(guard.PLUGIN_ROOT, "bin", guard.CHECK_WRITER)
+        if hookio.unattended(payload):
+            # nothing here waits on the owner, so no ask is left for him
+            verdict, reason = "deny", "Unattended run, and no ask was opened. " + first
+        else:
+            reason += " " + first
+
+    if verdict == "ask" and hookio.unattended(payload):
+        values = shipping.env_values(m, work)
+        main = mission.main_folder(cwd)  # in a git worktree, the .env is in the main checkout
+        if main is not None:
+            values += [v for v in shipping.env_values(m, main) if v not in values]
+        hookio.open_ask(m, "the-check", tool, tool_input, reason, date.today(),
+                        lambda text: shipping.looks_secret(text, values), standing=False)
+        verdict, reason = "deny", hookio.UNATTENDED
+
+    # counted by `acdd-status --pilot`; it cannot change the verdict
+    hookio.log(m, "the-check", verdict, hookio.kind(tool, guard.EDIT_TOOLS), d.pointer)
+    hookio.emit(verdict, reason)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except BaseException:  # whatever went wrong, the call is blocked
+        traceback.print_exc()
+        sys.exit(2)
+    sys.exit(code)

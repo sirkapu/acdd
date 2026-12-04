@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""acdd-scan: look for secrets in text that is about to be committed or sent.
+
+    acdd-scan --staged            added lines of what is staged for commit
+    acdd-scan --range <a>..<b>    added lines of every commit in that range
+    acdd-scan --text              standard input
+    acdd-scan <path>...           files, and folders walked (.git left out)
+
+    --env <file>   also look for every value in this env file, verbatim.
+                   May be given more than once. Default: .env beside the
+                   nearest facts/pointers.md, going up from the working
+                   directory, when there is one. In a work repo linked to a
+                   mission by a .mission file: the mission's .env and the one
+                   beside .mission. A commit hook starts at the top of its
+                   repository, so where .mission sits in a folder below the
+                   top the hook line names both files with --env.
+
+Exit 0 when clean. Exit 1 with one line per hit, `<where>: <pattern name>`;
+the secret itself is never printed, so the output is safe to show anywhere.
+Exit 2 when the scan could not be done (bad arguments, git said no).
+
+A file over 5 MB, or one that is not UTF-8 text, is skipped with a note on
+standard error, so that one photo or export does not stop every commit.
+
+This file imports nothing outside the standard library and nothing from the
+rest of ACDD, so it can be copied alone into a mission.
+"""
+import argparse
+import os
+import re
+import subprocess
+import sys
+
+MAX_BYTES = 5 * 1024 * 1024
+MIN_ENV_VALUE = 8
+ENV_NAME = "value from the env file"
+# The one pattern that goes by a name and a shape, not by a known format. It
+# can fire on ordinary code, so a caller may treat it as a question, not a fact.
+GENERIC = "named secret"
+
+# A value after `name =`: quoted, or bare when it holds a letter and a digit
+# and is not the start of a call or of an attribute (`token = make_token(`).
+# The name may carry up to two more words of the kind a key's name has
+# (SECRET_KEY, AWS_SECRET_ACCESS_KEY, client-secret-value) and a closing quote
+# of its own ("api_key": "..."); any other word after it (token_count,
+# password_reset_template) makes it an ordinary name. The other shape is an
+# Authorization header: `Bearer` and a value with a letter and a digit.
+_VALUE = r"[A-Za-z0-9/_+=-]"
+_BEARER = r"[A-Za-z0-9._~+/=-]"
+_NAMED = (r"(?i)(?:(api[_-]?key|secret|token|passw(or)?d)(?:[_-]?(?:access|key|token|secret|value)){0,2}"
+          r"['\"]?\s*[:=]\s*"
+          r"(?:['\"]V{20,}|(?=V*[A-Za-z])(?=V*[0-9])V{20,}(?!V)(?!\(|\.\w))"
+          r"|\bbearer\s+(?=B*[A-Za-z])(?=B*[0-9])B{20,})").replace("V", _VALUE).replace("B", _BEARER)
+
+PATTERNS = [
+    ("private key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("cloud access key id", re.compile(r"AKIA[0-9A-Z]{16}")),
+    ("code host token", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
+    ("chat token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
+    ("live payment key", re.compile(r"sk_live_[A-Za-z0-9]{16,}")),
+    ("model provider key", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
+    (GENERIC, re.compile(_NAMED)),
+]
+
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=(.*)$")
+_ENV_COMMENT = re.compile(r"\s#")
+_HUNK = re.compile(r"^(@@+) .*? \+(\d+)(?:,(\d+))? @@+")
+_COMMIT_MARK = "\x01acdd-commit "
+
+
+class ScanError(Exception):
+    """The scan could not be done; the message is for the person."""
+
+
+def _line_names(line, env_values):
+    names = [name for name, pattern in PATTERNS if pattern.search(line)]
+    for value in env_values:
+        if len(value) >= MIN_ENV_VALUE and value in line:
+            names.append(ENV_NAME)
+            break
+    return names
+
+
+def scan_lines(text, env_values):
+    """[(line number from 1, pattern name)] for every hit in `text`."""
+    hits = []
+    for number, line in enumerate(text.splitlines(), 1):
+        for name in _line_names(line, env_values):
+            hits.append((number, name))
+    return hits
+
+
+def scan_text(text, env_values):
+    """Names of the patterns found in `text`, once each, in the order found."""
+    names = []
+    for _, name in scan_lines(text, env_values):
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def _env_value(value):
+    """The value of an env line without its quotes and without a comment after it."""
+    if value[:1] in ("'", '"'):
+        close = value.find(value[0], 1)
+        if close > 0:
+            return value[1:close]  # what follows the closing quote is a comment
+        return value
+    comment = _ENV_COMMENT.search(value)
+    return value[:comment.start()] if comment else value
+
+
+def read_env(path):
+    """Values of `NAME=value` lines in an env file that are long enough to look for."""
+    try:
+        if not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
+            return []
+        with open(path, "rb") as handle:
+            text = handle.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    values = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        found = _ENV_LINE.match(line)
+        if not found:
+            continue
+        value = _env_value(found.group(1).strip())
+        if len(value) >= MIN_ENV_VALUE and value not in values:
+            values.append(value)
+    return values
+
+
+def _up(cwd):
+    folder = os.path.abspath(cwd)
+    while True:
+        yield folder
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return
+        folder = parent
+
+
+def default_env(cwd):
+    """`.env` beside the nearest facts/pointers.md at or above `cwd`, or None."""
+    for folder in _up(cwd):
+        if os.path.isfile(os.path.join(folder, "facts", "pointers.md")):
+            return os.path.join(folder, ".env")
+    return None
+
+
+def _linked_mission(folder):
+    """The folder a .mission file in `folder` names, or None."""
+    try:
+        with open(os.path.join(folder, ".mission"), "rb") as handle:
+            text = handle.read(65536).decode("utf-8-sig", "replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            target = os.path.expanduser(line)
+            return target if os.path.isabs(target) else os.path.join(folder, target)
+    return None
+
+
+def default_envs(cwd):
+    """The env files whose values to look for when --env is not given: the
+    mission's, or from a work repo linked by a .mission file the mission's and
+    the work repo's own, since running jobs keep theirs where they read it."""
+    inside = default_env(cwd)
+    if inside is not None:
+        return [inside]
+    for folder in _up(cwd):
+        mission = _linked_mission(folder)
+        if mission is not None:
+            return [os.path.join(mission, ".env"), os.path.join(folder, ".env")]
+    return []
+
+
+def _note(message):
+    sys.stderr.write("acdd-scan: %s\n" % message)
+
+
+def _same_file(a, b):
+    try:
+        return bool(a and b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def scan_file(path, env_values):
+    """Hits in one file as [(where, name)]; a file that cannot be read as text is skipped."""
+    try:
+        if os.path.getsize(path) > MAX_BYTES:
+            _note("%s: skipped, over 5 MB" % path)
+            return []
+        with open(path, "rb") as handle:
+            data = handle.read(MAX_BYTES + 1)
+    except OSError as error:
+        _note("%s: skipped, cannot be read (%s)" % (path, error.strerror or error))
+        return []
+    if len(data) > MAX_BYTES:
+        _note("%s: skipped, over 5 MB" % path)
+        return []
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        _note("%s: skipped, not UTF-8 text" % path)
+        return []
+    return [("%s:%d" % (path, number), name) for number, name in scan_lines(text, env_values)]
+
+
+def scan_paths(paths, env_values, env_file=None):
+    """`env_file` is the env file, or the list of them, that is left out."""
+    env_files = [env_file] if isinstance(env_file, str) else list(env_file or ())
+    hits = []
+    for path in paths:
+        if os.path.isdir(path):
+            for folder, folders, names in os.walk(path):
+                folders[:] = sorted(d for d in folders if d != ".git")
+                for name in sorted(names):
+                    full = os.path.join(folder, name)
+                    # the env file is where the values live; a named pipe would never end
+                    if os.path.isfile(full) and not any(_same_file(full, e) for e in env_files):
+                        hits.extend(scan_file(full, env_values))
+        elif os.path.isfile(path):
+            hits.extend(scan_file(path, env_values))
+        else:
+            _note("%s: skipped, not a file or folder" % path)
+    return hits
+
+
+def _git(args):
+    command = ["git", "-c", "core.quotePath=false"] + args
+    try:
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except OSError as error:
+        raise ScanError("git could not be run (%s)" % (error.strerror or error))
+    if done.returncode != 0:
+        said = done.stderr.decode("utf-8", "replace").strip().splitlines()
+        raise ScanError("git %s failed: %s" % (args[0], said[0] if said else "no message"))
+    return done.stdout
+
+
+_DIFF_OPTIONS = [
+    "-U0", "--no-color", "--no-ext-diff", "--no-textconv",
+    "--src-prefix=a/", "--dst-prefix=b/",
+]
+
+
+def _diff_path(rest):
+    rest = rest.rstrip("\t")
+    if len(rest) >= 2 and rest[0] == '"' and rest[-1] == '"':
+        rest = rest[1:-1]
+    if rest == "/dev/null":
+        return None
+    return rest[2:] if rest.startswith("b/") else rest
+
+
+def scan_diff(raw, env_values):
+    """Hits in the added lines of git diff or log output (bytes), as [(where, name)].
+
+    Lines are counted off against each hunk header, so an added line that
+    happens to look like a header ("+++ b/x") is read as the content it is.
+    Merge commits arrive in git's combined form, with one marker column per
+    parent; a line is added when it has a "+" and no "-" in those columns.
+    """
+    hits = []
+    commit = path = None
+    columns = 1
+    left = number = 0
+    for raw_line in raw.split(b"\n"):
+        line = raw_line.decode("utf-8", "replace")
+        if left > 0:
+            marks = line[:columns]
+            if line.startswith("\\") or "-" in marks:
+                continue
+            if "+" in marks:
+                where = "%s:%d" % (path or "?", number)
+                if commit:
+                    where = "%s:%s" % (commit, where)
+                for name in _line_names(line[columns:], env_values):
+                    hits.append((where, name))
+            number += 1
+            left -= 1
+            continue
+        if line.startswith(_COMMIT_MARK):
+            commit, path = line[len(_COMMIT_MARK):].strip(), None
+        elif line.startswith("diff "):
+            path = None
+        elif line.startswith("+++ "):
+            path = _diff_path(line[4:])
+        elif line.startswith("@@"):
+            found = _HUNK.match(line)
+            if found:
+                columns = len(found.group(1)) - 1
+                number = int(found.group(2))
+                left = int(found.group(3)) if found.group(3) is not None else 1
+    return hits
+
+
+def scan_staged(env_values):
+    return scan_diff(_git(["diff", "--cached"] + _DIFF_OPTIONS), env_values)
+
+
+def scan_range(revisions, env_values):
+    if revisions.startswith("-"):
+        raise ScanError("--range takes a commit range such as main..HEAD")
+    raw = _git(["log", "-p", "--cc", "--format=%x01acdd-commit %h"]
+               + _DIFF_OPTIONS + [revisions, "--"])
+    return scan_diff(raw, env_values)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="acdd-scan",
+        description="Look for secrets in what is about to be committed or sent.",
+        usage="acdd-scan [--staged | --text | --range <a>..<b> | <path>...] [--env <file>]...",
+    )
+    parser.add_argument("--staged", action="store_true", help="added lines of what is staged")
+    parser.add_argument("--text", action="store_true", help="standard input")
+    parser.add_argument("--range", metavar="<a>..<b>", help="added lines in a commit range")
+    parser.add_argument("--env", metavar="<file>", action="append",
+                        help="env file whose values to look for; may be given more than once")
+    parser.add_argument("paths", nargs="*", metavar="<path>")
+    args = parser.parse_args(argv)
+
+    chosen = sum([args.staged, args.text, args.range is not None, bool(args.paths)])
+    if chosen != 1:
+        parser.print_usage(sys.stderr)
+        _note("give one of --staged, --text, --range, or paths")
+        return 2
+
+    env_files = list(args.env) if args.env is not None else default_envs(os.getcwd())
+    env_values = []
+    for env_file in env_files:
+        env_values += [v for v in read_env(env_file) if v not in env_values]
+
+    try:
+        if args.staged:
+            hits = scan_staged(env_values)
+        elif args.range is not None:
+            hits = scan_range(args.range, env_values)
+        elif args.text:
+            text = sys.stdin.buffer.read().decode("utf-8", "replace")
+            hits = [("stdin:%d" % number, name) for number, name in scan_lines(text, env_values)]
+        else:
+            hits = scan_paths(args.paths, env_values, env_files)
+    except ScanError as error:
+        _note(str(error))
+        return 2
+
+    seen = set()
+    for hit in hits:
+        if hit not in seen:
+            seen.add(hit)
+            sys.stdout.write("%s: %s\n" % hit)
+    return 1 if hits else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

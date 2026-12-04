@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Write the first check of a mission.
+
+  acdd-first-check '<command>' ['<command>' ...]
+
+Each argument is one shell command that has to pass; it may span lines. Run
+inside a mission. The file is `check` at the top of the folder the session is
+in: the mission, or the work folder tied to it by a `.mission` file, whose
+code its commands run. It is executable, runs its commands from its own
+folder whatever folder it is started from, and exits 0 when all of them pass
+and 1 when any fails. Every command runs each time, so a red check shows
+everything that is wrong.
+
+It writes only a first check. Where there is no check nothing is red before a
+ship, so a first one adds a gate and takes none away, which is why nobody is
+asked about this script. A check that is there is never replaced or changed
+by it: a change to a check is the owner's to confirm, and an edit to the file
+asks him. The script is no way around the guards either: they read each
+command it is handed as they read the text after `sh -c`, so a command that
+is asked about typed by itself is asked about here.
+
+The commands are run once before the file is kept, and it is kept only when
+they pass: a first check that starts red cannot be told from a mistyped
+command, and from then on a fix to the command would ask the owner. Their
+output is shown. For that run nothing is written into the folder, so a
+command that looks at the folder sees it as it is; and when the run takes too
+long, or this script is ended, what the commands started ends with it. That
+first result is remembered for the index.
+
+A desk's own check (`desks/<role>/check`) is not written here.
+
+Exit 0: written. Exit 1: not written, and why (a check is there already, the
+commands did not pass or did not finish, the file could not be written).
+Exit 2: not run in a mission, or no command given.
+"""
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+
+USAGE = "usage: acdd-first-check '<command>' ['<command>' ...]"
+# Seconds for the first run. `acdd-status --live` gives a check 120; this is
+# under that, so that a caller with a two-minute limit of its own still gets
+# the answer.
+TIMEOUT = 100
+
+HEAD = """#!/bin/sh
+# The check of this folder. It exits 0 when every command below passes and 1
+# when any of them fails. It runs before anything ships, and with
+# `acdd-status --live`. A new command comes with the failure it would have caught.
+cd "$(dirname "$0")" || exit 1
+failed=0
+"""
+EACH = """
+(
+%s
+) || failed=1
+"""
+TAIL = """
+exit "$failed"
+"""
+
+
+def say(text):
+    print("acdd-first-check: %s" % text, file=sys.stderr)
+
+
+def text_of(commands):
+    """The check file for `commands`. Each sits on lines of its own inside a
+    subshell: a comment at its end cannot swallow what follows, and a `cd` in
+    one does not move the next."""
+    return HEAD + "".join(EACH % command.strip("\n") for command in commands) + TAIL
+
+
+def trial(target, text):
+    """Run `text` the way the check will be run: by /bin/sh, under the name
+    `target`, from its folder. (passed, why not).
+
+    No file is written for it. It runs in a process group of its own, and when
+    it runs out of time, or this script is ended, the whole group is ended:
+    nothing the commands started goes on after the answer."""
+    proc = subprocess.Popen(["/bin/sh", "-c", text, target], cwd=os.path.dirname(target),
+                            stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        code = proc.wait(timeout=TIMEOUT)
+    except BaseException as e:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        if isinstance(e, subprocess.TimeoutExpired):
+            return False, "they did not finish in %d s" % TIMEOUT
+        raise
+    if code == 0:
+        return True, ""
+    return False, "they did not pass (exit %d)" % code
+
+
+def ended(signum, frame):
+    """Ended from outside: leave through the clean-up, with the usual code."""
+    sys.exit(128 + signum)
+
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip())
+        return 0
+    commands = list(argv)
+    if not commands or not all(c.strip() for c in commands):
+        say("give the commands that have to pass, each as one argument. %s" % USAGE)
+        return 2
+
+    from acdd import index, mission
+
+    try:
+        m = mission.find(os.getcwd())
+        work = mission.link(os.getcwd())
+    except mission.MissionError as e:
+        say("this folder is tied to a mission that cannot be read: %s" % e)
+        return 2
+    if m is None:
+        say("no mission here (no facts/pointers.md in this folder or above it), so nothing was written")
+        return 2
+
+    folder = str(work if work is not None else m)
+    target = os.path.join(folder, "check")
+    if os.path.lexists(target):
+        say("%s is there already, and this script writes only a first check. A change to a check "
+            "is the owner's to confirm: edit the file and he is asked" % target)
+        return 1
+
+    text = text_of(commands)
+    sys.stdout.flush()
+    signal.signal(signal.SIGTERM, ended)
+    started = time.monotonic()
+    try:
+        passed, why = trial(target, text)
+    except OSError as e:
+        say("the commands could not be run (%s), so nothing was written" % (e.strerror or e))
+        return 1
+    took = time.monotonic() - started
+    if not passed:
+        say("the commands were run once and %s, so the check was not kept: a first check that "
+            "starts red cannot be told from a mistyped command. Their output is above. Put right "
+            "what failed, or the command, and run this again" % why)
+        return 1
+
+    try:
+        # never onto a check that appeared meanwhile
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o755)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+    except FileExistsError:
+        say("%s appeared while the commands ran, and it was left as it is" % target)
+        return 1
+    except OSError as e:
+        say("%s could not be written (%s)" % (target, e.strerror or e))
+        return 1
+
+    # what the check may read besides its own repo: the mission, from a work folder
+    kept = index.cache_check(folder, True, "", datetime.now(), [str(m)] if work is not None else [])
+    print("wrote %s: %d command%s, passed in %.0f s"
+          % (target, len(commands), "" if len(commands) == 1 else "s", took))
+    if not kept:
+        print("the result is not remembered for the index: %s is in no git repository, or its git "
+              "folder could not be written" % folder)
+    print("it runs before anything ships and with acdd-status --live; from now on a change to it "
+          "asks the owner")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
