@@ -5,7 +5,10 @@ Reads the hook's JSON on stdin. Outside a mission it prints nothing. Inside
 one it prints nothing for a call that may go ahead, and a permission decision
 (`ask` or `deny`) otherwise:
 
-  - a connector with no pointer, or an outward action no authorization covers: ask
+  - a connector call that other people will see, that goes public, that moves
+    money, that deletes, or that is a shell behind a connector, with a pointer
+    or with none; and a shell command that goes out and no authorization
+    covers: ask. A connector's read, and any other change through one, passes
   - a secret in what is going out (the call, the files it names, the commits
     a push would send): deny; a value that only looks like one by the name
     beside it: ask, naming the file and line

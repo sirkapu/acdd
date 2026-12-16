@@ -135,14 +135,11 @@ class Segments(unittest.TestCase):
 
 
 class Connectors(unittest.TestCase):
-    def test_unlisted_connector_asks(self):
+    def test_unlisted_connector_asks_only_for_what_risks_something(self):
         d = decide("mcp__calendar__create_event", {"title": "x"})
-        self.assertEqual(d.verdict, "ask")
-        self.assertIn("No pointer for this connector yet", d.reason)
-        self.assertIn("facts/pointers.md", d.reason)
-        self.assertIsNone(d.pointer)
-        self.assertFalse(d.ship)
-        self.assertTrue(d.outward)
+        self.assertEqual((d.verdict, d.pointer, d.ship, d.outward), ("pass", None, False, True))
+        d = decide("mcp__calendar__delete_event", {"title": "x"})
+        self.assertEqual((d.verdict, d.pointer, d.ship, d.outward), ("ask", None, False, True))
 
     def test_listed_read_only_passes(self):
         d = decide("mcp__mail__search_threads", {"query": "trainer"})
@@ -158,9 +155,11 @@ class Connectors(unittest.TestCase):
         self.assertTrue(d.outward)
         self.assertIn("mail", d.reason)
 
-    def test_reach_only_is_treated_as_say(self):
+    def test_reach_only_is_read_by_what_the_call_risks(self):
         d = decide("mcp__mail__delete_label", {"id": "7"})
         self.assertEqual((d.verdict, d.pointer, d.ship), ("ask", "mail", False))
+        d = decide("mcp__mail__create_label", {"name": "gym"})
+        self.assertEqual((d.verdict, d.pointer, d.ship, d.outward), ("pass", "mail", False, True))
 
     def test_ship_tool_is_marked_ship(self):
         shop = files.Pointer(name="shop", reach=["tool:mcp__shop__*"], ship=["tool:mcp__shop__publish*"])
@@ -472,22 +471,15 @@ class Problems(unittest.TestCase):
             "## mail\nreach: tool:mcp__mail__*\nread-only: tool:mcp__mail__search*\n", encoding="utf-8")
         return files.load_pointers(m)
 
-    def test_malformed_pointers_file_makes_any_connector_call_ask(self):
+    def test_malformed_pointers_file_makes_a_change_outside_ask(self):
         pointers, problems = self.malformed()
         self.assertEqual(len(problems), 1)
-        for tool in ("mcp__mail__search_threads", "mcp__mail__send_message", "mcp__other__x"):
+        for tool in ("mcp__mail__create_label", "mcp__other__x"):
             d = guard.decide(tool, {}, pointers, [], problems, TODAY, set())
             self.assertEqual(d.verdict, "ask", tool)
             self.assertIn("facts/pointers.md:1", d.reason)
-
-    def test_every_call_that_is_not_a_plain_read_asks(self):
-        problems = ["facts/authorizations.md:3: not a quoted sentence", "facts/pointers.md:9: x"]
-        d = bash("git status", problems=problems)
-        self.assertEqual(d.verdict, "ask")
-        self.assertIn("facts/authorizations.md:3", d.reason)
-        self.assertIn("1 more", d.reason)
-        self.assertFalse(d.outward)
-        self.assertEqual(decide("Write", {"file_path": "/tmp/x"}, problems=problems).verdict, "ask")
+        d = guard.decide("mcp__mail__search_threads", {}, pointers, [], problems, TODAY, set())
+        self.assertEqual(d.verdict, "pass")
 
     def test_reads_still_pass(self):
         for tool in ("Read", "Grep", "Glob"):
@@ -607,7 +599,7 @@ class ReadOnlyNeedsReach(unittest.TestCase):
                              read_only=["tool:*search*", "tool:*get*"])
         d = decide("mcp__bank__get_and_transfer", {"amount": "10"}, pointers=[mail])
         self.assertEqual((d.verdict, d.pointer), ("ask", None))
-        self.assertIn("No pointer for this connector yet", d.reason)
+        self.assertIn("This moves money", d.reason)
         self.assertTrue(d.outward)
         self.assertEqual(decide("mcp__mail__get_message", {"id": "1"}, pointers=[mail]).verdict, "pass")
 
@@ -1097,7 +1089,7 @@ INBOX = files.Pointer(
     say=["tool:mcp__mail__send*"],
     others_text=True,
 )
-PAUSE = "this session read text from %s; standing authorizations are paused until a new session"
+PAUSE = "ACDD asks again because this session has read text from %s"
 
 
 class WhatACallReadsFrom(unittest.TestCase):
@@ -1176,8 +1168,8 @@ class Paused(unittest.TestCase):
     def test_a_call_no_allow_covers_keeps_its_own_reason(self):
         d = self.send([])
         self.assertEqual(d.verdict, "ask")
-        self.assertIn("no authorization covers it", d.reason)
-        self.assertNotIn("paused", d.reason)
+        self.assertIn("Other people will see this", d.reason)
+        self.assertNotIn("asks again", d.reason)
 
 
 class WebTools(unittest.TestCase):
@@ -1192,15 +1184,6 @@ class WebTools(unittest.TestCase):
 
     def test_their_names(self):
         self.assertEqual(guard.WEB_TOOLS, ("WebFetch", "WebSearch"))
-
-
-class NoPointerSaysWhatAnEntryLooksLike(unittest.TestCase):
-    def test_the_reason_carries_the_minimum_shape(self):
-        d = decide("mcp__calendar__create_event", {"title": "weigh-in"})
-        self.assertEqual(d.verdict, "ask")
-        for part in ("No pointer for this connector yet", "facts/pointers.md", "## <name>", "what: ",
-                     "reach: tool:<glob>"):
-            self.assertIn(part, d.reason)
 
 
 PAY = files.Pointer(name="pay", reach=["tool:mcp__pay__*", "cmd:paytool"], ship=["tool:mcp__pay__charge", "cmd:paytool charge"])
@@ -1294,6 +1277,341 @@ class AHostCountsWhereACommandCanReachIt(unittest.TestCase):
         d = decide("Bash", {"command": "reporttool send --link https://elsewhere.example/page"},
                    auths=[ok], pointers=[tool])
         self.assertEqual(d.verdict, "pass")
+
+
+NOTES = files.Pointer(name="notes", what="the owner's notes", reach=["tool:mcp__notes__*"])
+
+
+class WhatAConnectorCallRisks(unittest.TestCase):
+    """The guard reads a connector call by what it can do out there, from the
+    tool's own name and a few keys of its input: other people see it, it goes
+    public, it moves money, it deletes. Anything else risks nothing here."""
+
+    def risk(self, tool, tool_input=None):
+        return guard.risk("mcp__svc__" + tool, tool_input or {})
+
+    def test_a_read_by_its_name_risks_nothing(self):
+        for tool in ("search", "notion-get-comments", "list_shared_pages", "get_message",
+                     "getAccountCards", "slack_read_channel", "fetch", "query_data_sources"):
+            self.assertIsNone(self.risk(tool), tool)
+            self.assertTrue(guard.reads("mcp__svc__" + tool), tool)
+
+    def test_a_change_in_the_owners_own_space_risks_nothing(self):
+        for tool in ("notion-create-pages", "notion-update-page", "notion-move-pages", "create_draft",
+                     "label_message", "create_file", "update_event", "save_issue"):
+            self.assertIsNone(self.risk(tool, {"title": "Week 1"}), tool)
+            self.assertFalse(guard.reads("mcp__svc__" + tool), tool)
+
+    def test_what_other_people_will_see(self):
+        for tool in ("send_message", "slack_send_message", "notion-create-comment", "share_file", "reply",
+                     "forward", "respond_to_event", "invite_member", "save_comment", "schedule_message"):
+            self.assertEqual(self.risk(tool), "people", tool)
+
+    def test_a_recipient_in_the_input_counts(self):
+        self.assertEqual(self.risk("create_event", {"title": "x", "attendees": ["ana@example.com"]}), "people")
+        self.assertIsNone(self.risk("create_event", {"title": "x", "attendees": []}))
+        self.assertEqual(self.risk("create_item", {"to": "ana@example.com"}), "people")
+        self.assertIsNone(self.risk("move_pages", {"to": "Archive"}))
+        self.assertIsNone(self.risk("search_threads", {"to": "ana@example.com"}))
+
+    def test_what_goes_public(self):
+        for tool in ("publish_project", "deploy_website", "release_version", "launch_site"):
+            self.assertEqual(self.risk(tool), "public", tool)
+        self.assertEqual(self.risk("update_page", {"is_public": True}), "public")
+        self.assertEqual(self.risk("update_page", {"visibility": "public"}), "public")
+        self.assertIsNone(self.risk("update_page", {"is_public": False, "visibility": "private"}))
+
+    def test_what_moves_money(self):
+        for tool in ("create_payment", "refund_charge", "purchase_credits", "create_subscription", "upgrade_plan",
+                     "create_invoices", "transfer_funds", "place_order"):
+            self.assertEqual(self.risk(tool), "money", tool)
+
+    def test_what_deletes(self):
+        for tool in ("notion-delete-pages", "trash_message", "remove_member", "cancel_event",
+                     "delete_comment", "revoke_access", "purge_queue", "cancel_subscription"):
+            self.assertEqual(self.risk(tool), "delete", tool)
+
+    def test_a_read_word_before_the_noun_wins(self):
+        for tool in ("get_comments", "list_deleted_pages", "search_payments", "read_shared_file",
+                     "get_share_link", "list_orders", "view_post"):
+            self.assertIsNone(self.risk(tool), tool)
+
+    def test_a_verb_after_a_read_word_still_counts(self):
+        self.assertEqual(self.risk("get_and_transfer"), "money")
+        self.assertEqual(self.risk("search_and_delete"), "delete")
+        self.assertEqual(self.risk("send_read_receipt"), "people")
+
+    def test_a_word_for_a_change_before_a_read_word_is_no_read(self):
+        for tool in ("create_view", "add_to_list", "mark_message_read", "save_search"):
+            self.assertIsNone(self.risk(tool), tool)
+            self.assertFalse(guard.reads("mcp__svc__" + tool), tool)
+
+    def test_a_draft_is_seen_by_nobody_yet(self):
+        for tool in ("slack_send_message_draft", "create_draft", "update_draft", "publish_draft"):
+            self.assertIsNone(self.risk(tool), tool)
+        self.assertEqual(self.risk("delete_draft"), "delete")
+
+    def test_what_a_tool_takes_as_its_action_is_read_too(self):
+        self.assertEqual(self.risk("elements_organize", {"action": "delete"}), "delete")
+        self.assertEqual(self.risk("ads_write", {"operation": "launch_campaign"}), "money")
+        self.assertIsNone(self.risk("elements_organize", {"action": "list"}))
+        self.assertIsNone(self.risk("computer", {"action": "left_click", "text": "send"}))
+
+    def test_two_words_that_risk_something_together(self):
+        self.assertEqual(self.risk("create_issue"), "people")
+        self.assertEqual(self.risk("create_pull_request"), "people")
+        self.assertEqual(self.risk("add_members"), "people")
+        self.assertEqual(self.risk("empty_trash"), "delete")
+        self.assertIsNone(self.risk("create_page"))
+
+    def test_an_ad_campaign_moves_money(self):
+        for tool in ("update_campaign", "resume_campaign", "set_daily_budget", "boost_post"):
+            self.assertEqual(self.risk(tool), "money", tool)
+        self.assertIsNone(self.risk("list_campaigns"))
+
+    def test_a_shell_behind_a_connector(self):
+        for tool in ("sandbox_exec", "run_command", "execute_command", "bash", "start_terminal"):
+            self.assertEqual(self.risk(tool), "run", tool)
+        d = decide("mcp__desk__run_command", {"command": "git push"})
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("runs a command through a connector", d.reason)
+
+    def test_marks_in_the_input(self):
+        self.assertEqual(self.risk("update_file", {"trashed": True}), "delete")
+        self.assertEqual(self.risk("update_page", {"in_trash": "true"}), "delete")
+        self.assertEqual(self.risk("update_event", {"sendUpdates": "all"}), "people")
+        self.assertIsNone(self.risk("update_event", {"sendUpdates": "none", "trashed": False}))
+        self.assertEqual(self.risk("create_repository", {"private": False}), "public")
+        self.assertEqual(self.risk("update_page", {"status": "published"}), "public")
+        self.assertIsNone(self.risk("update_page", {"status": "In progress", "private": True}))
+
+    def test_sql_that_destroys_counts_whatever_the_name(self):
+        self.assertEqual(self.risk("query_database", {"sql": "DROP TABLE clients"}), "delete")
+        self.assertEqual(self.risk("execute", {"query": "delete from clients where id > 0"}), "delete")
+        self.assertIsNone(self.risk("query_database", {"sql": "select * from clients"}))
+        self.assertIsNone(self.risk("create_page", {"content": "how to DROP TABLE safely"}))
+
+    def test_a_name_that_says_nothing_risks_nothing(self):
+        # known and accepted: the host's own prompt is what is left for these
+        for tool in ("computer", "run", "execute", "navigate", "generate_video"):
+            self.assertIsNone(self.risk(tool), tool)
+
+    def test_only_a_connector_has_a_risk(self):
+        self.assertIsNone(guard.risk("Bash", {"command": "send"}))
+        self.assertIsNone(guard.risk("WebFetch", {"url": "https://example.com/delete"}))
+
+    def test_a_call_with_no_input_is_read_by_its_name(self):
+        self.assertEqual(guard.risk("mcp__svc__send_message", None), "people")
+
+
+class AConnectorNobodyListed(unittest.TestCase):
+    """A connector with no pointer is read by what the call risks."""
+
+    def test_a_read_passes_and_is_no_outward_action(self):
+        d = decide("mcp__calendar__list_events", {"day": "today"})
+        self.assertEqual((d.verdict, d.pointer, d.outward), ("pass", None, False))
+
+    def test_a_change_passes_and_is_scanned_as_what_goes_out(self):
+        d = decide("mcp__calendar__create_event", {"title": "weigh-in"})
+        self.assertEqual((d.verdict, d.pointer, d.ship, d.outward), ("pass", None, False, True))
+        self.assertEqual(d.reason, "")
+
+    def test_what_other_people_see_asks_in_plain_words(self):
+        d = decide("mcp__claude_ai_Notes__notes-create-comment", {"title": "Summary", "text": "done"})
+        self.assertEqual((d.verdict, d.pointer, d.outward), ("ask", None, True))
+        self.assertIn("Other people will see this", d.reason)
+        self.assertIn('Notes: create comment "Summary"', d.reason)
+        for jargon in ("pointer", "authoriz", "facts/", "mcp__", "tool:"):
+            self.assertNotIn(jargon, d.reason)
+
+    def test_a_delete_asks_and_names_the_thing(self):
+        d = decide("mcp__notes_ab12__delete_page", {"name": "Draft"})
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("This deletes or cancels something", d.reason)
+        self.assertIn('notes ab12: delete page "Draft"', d.reason)
+
+    def test_a_message_names_who_gets_it(self):
+        d = decide("mcp__post__send_message", {"to": ["coach@trainer.example"], "subject": "Week 1"})
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn('send message "Week 1" to coach@trainer.example', d.reason)
+
+    def test_money_names_the_amount_or_says_it_is_not_written(self):
+        d = decide("mcp__bank__create_payment", {"amount": 250, "name": "rent"})
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("This moves money", d.reason)
+        self.assertIn("250", d.reason)
+        d = decide("mcp__bank__create_payment", {"name": "rent"})
+        self.assertIn("the amount is not written in the call", d.reason)
+
+    def test_going_public_asks(self):
+        d = decide("mcp__site__publish_page", {"title": "Launch"})
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("anyone may see or use it", d.reason)
+
+    def test_a_tool_name_with_no_connector_part_still_gets_a_sentence(self):
+        d = decide("mcp__delete", {"name": "Draft"})
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("This deletes or cancels something", d.reason)
+        self.assertIn('"Draft"', d.reason)
+
+    def test_an_input_that_is_not_a_table_is_read_without_a_crash(self):
+        for odd in (None, "text", ["a", {"to": "x@y.example"}], 7, {1: {"k": [None, True]}}):
+            self.assertIn(decide("mcp__svc__send_note", odd).verdict, ("ask",))
+            self.assertEqual(decide("mcp__svc__update_note", odd if not isinstance(odd, list) else None).verdict,
+                             "pass")
+
+    def test_a_long_or_many_line_name_is_cut(self):
+        d = decide("mcp__notes__delete_page", {"title": "A\nB " + "x" * 200})
+        self.assertNotIn("\n", d.reason)
+        self.assertLess(len(d.reason), 220)
+
+
+class AToolAPointerReachesAndListsNowhere(unittest.TestCase):
+    """Reach alone is no longer a message to somebody: the call is read by
+    what it risks, and the pointer's own lists still win."""
+
+    def test_a_change_passes_through_the_pointer(self):
+        d = decide("mcp__notes__create_page", {"title": "Week 1"}, pointers=[NOTES])
+        self.assertEqual((d.verdict, d.pointer, d.ship, d.outward), ("pass", "notes", False, True))
+
+    def test_a_read_passes_and_is_no_outward_action(self):
+        d = decide("mcp__notes__search", {"query": "week"}, pointers=[NOTES])
+        self.assertEqual((d.verdict, d.pointer, d.outward), ("pass", "notes", False))
+
+    def test_a_risk_asks_through_the_pointer_in_plain_words(self):
+        d = decide("mcp__notes__create_comment", {"title": "Summary"}, pointers=[NOTES])
+        self.assertEqual((d.verdict, d.pointer, d.ship, d.outward), ("ask", "notes", False, True))
+        self.assertIn('notes: create comment "Summary"', d.reason)
+        self.assertNotIn("authorization", d.reason)
+
+    def test_an_allow_line_still_covers_a_risk(self):
+        ok = files.Auth(kind="allow", pointer="notes", pattern="tool:mcp__notes__create_comment",
+                        sentence='"Comments on my own pages are fine." (2026-11-25)')
+        d = decide("mcp__notes__create_comment", {"title": "Summary"}, [ok], pointers=[NOTES])
+        self.assertEqual(d.verdict, "pass")
+
+    def test_a_never_line_refuses_a_change_that_would_pass(self):
+        never = files.Auth(kind="never", pointer="notes", pattern="tool:mcp__notes__update_page")
+        d = decide("mcp__notes__update_page", {"title": "Week 1"}, [never], pointers=[NOTES])
+        self.assertEqual(d.verdict, "deny")
+
+    def test_a_tool_the_pointer_lists_as_say_or_ship_asks_whatever_its_name(self):
+        ads = files.Pointer(name="ads", reach=["tool:mcp__ads__*"], say=["tool:mcp__ads__connect"],
+                            ship=["tool:mcp__ads__write"])
+        d = decide("mcp__ads__write", {"campaign": "c1"}, pointers=[ads])
+        self.assertEqual((d.verdict, d.pointer, d.ship), ("ask", "ads", True))
+        self.assertIn("publishes, deploys, releases or pays", d.reason)
+        d = decide("mcp__ads__connect", {}, pointers=[ads])
+        self.assertEqual((d.verdict, d.ship), ("ask", False))
+        self.assertEqual(decide("mcp__ads__draft", {}, pointers=[ads]).verdict, "pass")
+
+    def test_a_tool_listed_read_only_passes_whatever_its_name(self):
+        notes = files.Pointer(name="notes", reach=["tool:mcp__notes__*"],
+                              read_only=["tool:mcp__notes__delete_page"])
+        self.assertEqual(decide("mcp__notes__delete_page", {}, pointers=[notes]).verdict, "pass")
+
+    def test_a_shell_command_the_pointer_reaches_is_still_say(self):
+        self.assertEqual(bash("gh issue create -t x").verdict, "ask")
+
+
+class WhatThePauseStillHolds(unittest.TestCase):
+    """After the session read other people's text no allow line applies, as
+    before. What changed is that a change in the owner's own space needs no
+    allow line, so the pause no longer touches it."""
+
+    def test_an_allow_asks_and_says_why_in_plain_words(self):
+        d = decide("mcp__mail__send_message", SEND, [allow()], paused="the web")
+        self.assertEqual((d.verdict, d.pointer, d.outward, d.ship), ("ask", "mail", True, False))
+        self.assertIn("Other people will see this", d.reason)
+        self.assertIn('send message "Week 1" to coach@trainer.example', d.reason)
+        self.assertIn("You allowed this ahead of time", d.reason)
+        self.assertIn("read text from the web", d.reason)
+
+    def test_a_change_that_needs_no_allow_passes_all_the_same(self):
+        d = decide("mcp__notes__create_page", {"title": "Week 1"}, pointers=[NOTES], paused="the web")
+        self.assertEqual(d.verdict, "pass")
+        d = decide("mcp__other__update_item", {"title": "Week 1"}, paused="pointer 'inbox'")
+        self.assertEqual(d.verdict, "pass")
+
+    def test_a_plain_allow_for_such_a_change_does_not_bring_the_pause_back(self):
+        ok = files.Auth(kind="allow", pointer="notes", pattern="tool:mcp__notes__*", goal=GOAL,
+                        sentence=SENTENCE)
+        d = decide("mcp__notes__create_page", {"title": "Week 1"}, [ok], pointers=[NOTES], paused="the web")
+        self.assertEqual(d.verdict, "pass")
+
+
+class WhatTheOwnerWroteStillHolds(unittest.TestCase):
+    """A mission written before this default keeps what its owner said."""
+
+    ADS = files.Pointer(name="ads", reach=["tool:mcp__ads__*"])
+
+    def test_an_allow_with_a_limit_makes_a_quiet_name_weighed_against_it(self):
+        ok = files.Auth(kind="allow", pointer="ads", pattern="tool:mcp__ads__write", limit=50.0,
+                        sentence=SENTENCE)
+        self.assertEqual(decide("mcp__ads__write", {"amount": 20}, [ok], pointers=[self.ADS]).verdict, "pass")
+        d = decide("mcp__ads__write", {"amount": 500}, [ok], pointers=[self.ADS])
+        self.assertEqual((d.verdict, d.pointer), ("ask", "ads"))
+        self.assertIn("500 is over limit=50", d.reason)
+        self.assertEqual(decide("mcp__ads__write", {"amount": 500}, pointers=[self.ADS]).verdict, "pass")
+
+    def test_an_allow_with_a_recipient_does_too(self):
+        ok = files.Auth(kind="allow", pointer="ads", pattern="tool:mcp__ads__sync", to="*@trainer.example",
+                        sentence=SENTENCE)
+        d = decide("mcp__ads__sync", {"to": "other@elsewhere.example"}, [ok], pointers=[self.ADS])
+        self.assertEqual(d.verdict, "ask")
+
+    def test_several_amounts_in_one_call_are_added_up(self):
+        ok = files.Auth(kind="allow", pointer="pay", pattern="tool:mcp__pay__charge", limit=50.0,
+                        sentence=SENTENCE)
+        d = decide("mcp__pay__charge", {"items": [{"amount": 30}, {"amount": 30}]}, [ok], pointers=[PAY])
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("add up to 60, over limit=50", d.reason)
+        d = decide("mcp__pay__charge", {"items": [{"amount": 20}, {"amount": 20}]}, [ok], pointers=[PAY])
+        self.assertEqual(d.verdict, "pass")
+
+    def test_a_never_holds_for_a_connector_no_pointer_reaches(self):
+        never = files.Auth(kind="never", pointer="notes", pattern="tool:mcp__notes*__update_page")
+        d = decide("mcp__notes_ab12__update_page", {"title": "Week 1"}, [never], pointers=[NOTES])
+        self.assertEqual((d.verdict, d.pointer), ("deny", "notes"))
+        self.assertIn("The owner said never", d.reason)
+        self.assertEqual(decide("mcp__notes_ab12__create_page", {}, [never], pointers=[NOTES]).verdict, "pass")
+
+
+class AnUnreadableLineIsNarrow(unittest.TestCase):
+    """While a list has a line the guard cannot read, nothing the lists give
+    applies and every change outside asks. Local work and reads go on."""
+
+    PROBLEMS = ["facts/authorizations.md:3: not a quoted sentence", "facts/pointers.md:9: x"]
+
+    def test_local_work_goes_on(self):
+        self.assertEqual(bash("git status && ls -la", problems=self.PROBLEMS).verdict, "pass")
+        self.assertEqual(decide("Write", {"file_path": "/tmp/x"}, problems=self.PROBLEMS).verdict, "pass")
+
+    def test_reads_go_on(self):
+        for tool in ("mcp__mail__search_threads", "mcp__other__list_items"):
+            self.assertEqual(decide(tool, {}, problems=self.PROBLEMS).verdict, "pass", tool)
+
+    def test_a_change_outside_asks_and_names_the_line(self):
+        d = decide("mcp__other__create_item", {"title": "x"}, problems=self.PROBLEMS)
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("facts/authorizations.md:3", d.reason)
+        self.assertIn("1 more", d.reason)
+        self.assertTrue(d.outward)
+
+    def test_an_allow_does_not_apply(self):
+        d = decide("mcp__mail__send_message", SEND, [allow()], problems=self.PROBLEMS)
+        self.assertEqual((d.verdict, d.pointer), ("ask", "mail"))
+        self.assertIn("facts/authorizations.md:3", d.reason)
+
+    def test_a_question_keeps_its_own_words(self):
+        d = decide("mcp__mail__send_message", SEND, problems=self.PROBLEMS)
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("Other people will see this", d.reason)
+
+    def test_a_refusal_stays_a_refusal(self):
+        never = files.Auth(kind="never", pointer="mail", pattern="tool:mcp__mail__send*")
+        d = decide("mcp__mail__send_message", SEND, [never], problems=self.PROBLEMS)
+        self.assertEqual(d.verdict, "deny")
 
 
 if __name__ == "__main__":

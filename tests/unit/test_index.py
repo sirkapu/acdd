@@ -100,8 +100,17 @@ class FixtureIndex(unittest.TestCase):
             self.assertIsNone(section(self.text, title), title)
 
     def test_sections_come_in_order(self):
-        places = [self.text.index("\n%s\n" % t) for t in ("ASKS", "GOALS", "FACTS")]
+        places = [self.text.index("\n%s\n" % t) for t in ("GUARD", "ASKS", "GOALS", "FACTS")]
         self.assertEqual(places, sorted(places))
+
+    def test_the_guard_section_says_what_asks_and_what_the_agent_says_first(self):
+        lines = section(self.text, "GUARD")
+        self.assertEqual(len(lines), 2)
+        self.assertIn("pass with no question", lines[0])
+        for part in ("other people will see", "goes public", "moves money", "deletes"):
+            self.assertIn(part, lines[0], part)
+        self.assertIn("in the owner's language", lines[1])
+        self.assertIn("needs no pointer", lines[0])
 
     def test_first_line_names_the_index_and_the_day(self):
         first = self.text.split("\n")[0]
@@ -521,7 +530,7 @@ class LinkedWorkRepo(StatusBase):
         self.assertIn("rule 0000: keep this in mind", text)
         self.assertNotIn("rule 0599", text)
         self.assertIn("the rest is in %s" % (self.m / "AGENTS.md"), text)
-        rules = text[text.index("\nRULES\n"):text.index("\nASKS\n")]
+        rules = text[text.index("\nRULES\n"):text.index("\nGUARD\n")]
         self.assertLessEqual(len(rules), index.RULES_SHARE + 400)
         self.assertEqual(len(section(text, "ASKS")), 1)  # the index itself still fits
 

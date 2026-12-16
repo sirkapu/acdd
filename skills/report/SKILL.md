@@ -26,7 +26,7 @@ What I expected: No prompt. Nothing left the machine.
 ACDD's own words: "This goes out through '<pointer>' and no authorization covers it."
 Where: outward guard
 How to see it again: a pointer with `reach: host:docs.example`, then `grep docs.example README.md`.
-Version: plugin 0.6.0, Claude Code 2.1.334, macOS
+Version: plugin 0.7.0, Claude Code 2.1.334, macOS
 ```
 
 - `Where` is one of: outward guard, guard-the-check, index, scan, init, grow, status, settings, update, report, other.

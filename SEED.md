@@ -6,7 +6,7 @@ Ask me; proceed on your own pick where I have no answer and open an ask for it:
 1. What do you want, by when, and how will we both know it happened?
 2. What have you already decided or learned that I could not find out myself?
 3. What outside this folder does this touch: accounts, people, money, data that is not yours to share?
-4. What may I do out there without asking? Default: nothing.
+4. What must I never do out there? What may I do unasked?
 
 First look at who else can read this folder: if anyone, keep facts/, goals/, asks/ elsewhere, its path in untracked .mission.
 `git init` if needed; gitignore .env, private/; scan commits for secrets (plugin: acdd-scan --staged; else write one).

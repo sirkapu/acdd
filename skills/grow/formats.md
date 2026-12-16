@@ -1,10 +1,10 @@
 # File formats
 
-The index and the guards read these files. A line they cannot read is reported at session start under PROBLEMS, and an unreadable line in the first two makes the guard ask on every call until it is fixed. After writing or changing one, run `"${CLAUDE_PLUGIN_ROOT}/bin/acdd-status"` with the shell and fix whatever it lists under PROBLEMS.
+The index and the guards read these files. A line they cannot read is reported at session start under PROBLEMS, and while one of the first two holds an unreadable line, nothing they allow applies and every change outside the machine asks, until it is fixed. After writing or changing one, run `"${CLAUDE_PLUGIN_ROOT}/bin/acdd-status"` with the shell and fix whatever it lists under PROBLEMS.
 
 An edit to `facts/pointers.md` or `facts/authorizations.md` asks the owner, since the agent being guarded is also the one writing the lists. That is expected: say what the new line is for and let the owner confirm.
 
-**`facts/pointers.md`**: one `## <name>` heading per outside system, then `key: value` lines. Only `what` is needed on day one; the rest is filled in when it exists. Lists are comma-separated. Unknown keys are kept and ignored.
+**`facts/pointers.md`**: one `## <name>` heading per outside system, then `key: value` lines. A connector needs a pointer only when there is something to say about it: an authorization or a `never:`, a tool the guard should ask about whatever its name, or text from other people coming back. Only `what` is needed on day one; the rest is filled in when it exists. Lists are comma-separated. Unknown keys are kept and ignored.
 
 ```
 ## mail
@@ -22,10 +22,13 @@ others-text: yes
 
 - Pattern kinds: `tool:` is a glob on the tool name, `host:` a host name found in a URL or in a shell command that could reach it (a command that only works on local files, such as `grep`, `cat` or `git commit`, does not reach a host it names), `cmd:` the first words of a shell command (`cmd:gh release`).
 - `say` is a private message to a named person, or a push to a private branch nobody deploys from. `ship` is anything that publishes to people the owner cannot name, deploys, releases or pays. The split is by where it lands and what it sets off.
-- An action that matches `reach` and none of `read-only`, `say`, `ship` is treated as `say`.
+- A shell command that matches `reach` and none of `read-only`, `say`, `ship` is treated as `say`.
+- A connector call is read by what it risks, with a pointer or with none. It asks when other people will see it (`send`, `reply`, `comment`, `invite`, `share`), when it goes public (`publish`, `deploy`, `release`), when it moves money (`pay`, `buy`, `charge`, `refund`, an ad campaign), when it deletes or cancels, and when it is a shell behind a connector. A call whose name says it only looks passes, and so does any other change, such as creating or updating a page; what it carries is still scanned for secrets, and a `never:` still refuses it.
+- That reading goes by the words of the tool's name and a few keys of its input: a recipient, a mark that makes something public or sends it to the trash, an `action:`. Where a name says nothing or the wrong thing (a browser's `computer`, a `sync`, a `write` that spends), list the tool under `say` or `ship` and it asks whatever its name; list one that asks where it need not under `read-only` and it passes. The pointer's own lists always win over the reading.
+- An `allow:` line with `to=` or `limit=` for a connector call keeps its hold: the call is weighed against that line even when its name would let it pass.
 - A `cmd:` line under `read-only` covers its first words only, so the guard still treats the same command as `say` when it carries a body or a changing method (`curl` with `-d` or `-X DELETE`, `gh api` with `-f`, `--input` or `--method PATCH`): what it sends is then scanned and needs an authorization.
 - `secret` says where the secret lives, not what it is. `proof` is a command that shows the system is alive. `run-in-place` and `unattended` are globs of tracked files that act on the system: a script a scheduler runs, a release workflow.
-- `others-text` is `yes` when the system returns text written by people the owner cannot name: an inbox, a public issue tracker, a review page. Such text can be written to steer the agent and no hook can tell it from the owner's words, so after a session calls that pointer, or fetches or searches the web, standing authorizations stop applying and each outward action asks until a new session. Leave the line out, or write `no`, for a system only the owner writes to.
+- `others-text` is `yes` when the system returns text written by people the owner cannot name: an inbox, a public issue tracker, a review page. Such text can be written to steer the agent and no hook can tell it from the owner's words, so after a session calls that pointer, or fetches or searches the web, standing authorizations stop applying until a new session, and an action that would have passed on one asks. A change that needs no authorization goes on passing. Leave the line out, or write `no`, for a system only the owner writes to.
 - The credential a pointer uses is the narrowest the system issues: read-only where the work only reads, one repo instead of the account, a spending cap set at the provider. A cap the provider enforces beats a limit written here, because it holds even when every guard is wrong.
 - A system only the owner operates, such as his banking app, is a fact, not a pointer.
 

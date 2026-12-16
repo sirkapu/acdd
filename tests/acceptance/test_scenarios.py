@@ -53,7 +53,7 @@ PAGE_ALLOW = """
 > "Putting the weekly numbers on the page is fine." (2026-11-25)
 allow: page tool:mcp__page__publish*
 """
-PAUSE = "this session read text from %s; standing authorizations are paused until a new session"
+PAUSE = "ACDD asks again because this session has read text from %s"
 
 SEND = {"to": "coach@trainer.example", "subject": "Week 1", "body": "94.0 kg this morning."}
 
@@ -506,10 +506,10 @@ class Scenarios(Scenario):
 
         # the outward guard: the mission's pointers and authorizations apply
         self.silent(self.outward("mcp__mail__send_message", SEND, cwd=tree / "src"))
-        verdict, reason = self.answer(self.outward("mcp__calendar__create_event", {"title": "weigh-in"},
+        verdict, reason = self.answer(self.outward("mcp__calendar__delete_event", {"title": "weigh-in"},
                                                    cwd=tree / "src"))
         self.assertEqual(verdict, "ask")
-        self.assertIn("No pointer for this connector yet", reason)
+        self.assertIn('calendar: delete event "weigh-in"', reason)
         # a secret kept in the main repo's .env is known in the worktree too
         leaking = dict(SEND, body="The login is %s." % ENV_VALUE)
         done = self.outward("mcp__mail__send_message", leaking, cwd=tree)
@@ -609,10 +609,10 @@ class Scenarios(Scenario):
 
         # the outward guard: the mission's pointers and authorizations apply
         self.silent(self.outward("mcp__mail__send_message", SEND, cwd=here / "src"))
-        verdict, reason = self.answer(self.outward("mcp__calendar__create_event", {"title": "weigh-in"},
+        verdict, reason = self.answer(self.outward("mcp__calendar__delete_event", {"title": "weigh-in"},
                                                    cwd=here / "src"))
         self.assertEqual(verdict, "ask")
-        self.assertIn("No pointer for this connector yet", reason)
+        self.assertIn('calendar: delete event "weigh-in"', reason)
         # a secret kept in the .env beside .mission, in the main checkout, is known here too
         leaking = dict(SEND, body="The login is %s." % ENV_VALUE)
         done = self.outward("mcp__mail__send_message", leaking, cwd=here)
@@ -684,7 +684,7 @@ class Scenarios(Scenario):
         self.assertEqual(verdict, "deny")
         asks = sorted(p.name for p in (self.m / "asks").iterdir() if "-guard-" in p.name)
         self.assertEqual(len(asks), 1, asks)
-        self.assertIn("paused", (self.m / "asks" / asks[0]).read_text(encoding="utf-8"))
+        self.assertIn("asks again", (self.m / "asks" / asks[0]).read_text(encoding="utf-8"))
 
         # a new session starts with the authorizations in force
         self.silent(self.outward("mcp__page__publish_page", publish, session_id="tuesday"))

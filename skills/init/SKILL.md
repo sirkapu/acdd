@@ -14,7 +14,8 @@ The seed is short so that it can be pasted anywhere. The rest of this page is wh
 - Git is the one prerequisite. If `git` is missing, say so in one sentence and stop there, since the index, the commit-time scan and the history all rest on it.
 - The guards, the index and the scan run on Python 3. Try `python3 -c ""` first. If it does not run, say so in one sentence and carry on: the mission's files and its rules work without it, and the plugin's hooks step aside. Then leave out the steps below that run a script of the plugin (the settings, the first `check`, the status), and tell the owner that nothing is guarded or scanned until Python 3 is installed.
 - If this folder already holds work, move nothing. A goal is optional for a mission that is already running. Answer question 2 from what exists: pull the owner's standing rulings out of the old notes, each with its source line and date, and have the owner confirm the list. Existing `.env` files stay where running jobs read them.
-- For question 3, start from the connectors this session has, not from what the owner happens to remember, because the guard asks about every connector that has no pointer.
+- For question 3, write a pointer for a system only when there is something to say about it: an authorization or a `never:`, a tool whose name does not say that it sends, publishes, spends or deletes (list it under `say` or `ship`), or text written by other people coming back (`others-text: yes`, for an inbox or a public tracker). A connector needs no pointer to be used: the guard reads each call by what it risks. Do not write one pointer per connector.
+- For question 4, ask first what must never happen out there (never write to a certain person, never delete, never pay) and write each answer as a `never:` line. Then say what the guard does with no line at all: reads and changes in the owner's own space pass, and it asks before what other people will see, what goes public, what moves money and what deletes.
 - The lines for `AGENTS.md` are copied from the seed word for word. The role line states the role and does not restate the goal: goals change and that line would go stale.
 - After the seed's lines, also write these five, which the seed had no room for:
   - "A shortfall that is not a blocker gets a `DEBT:` marker where it is, saying what would remove it; the index counts them."
@@ -83,7 +84,7 @@ Then run `"${CLAUDE_PLUGIN_ROOT}/bin/acdd-status"` with the shell and fix whatev
 
 ## File formats
 
-The formats of `facts/pointers.md`, `facts/authorizations.md`, goal files, ask files, and the intent and receipt lines are in `${CLAUDE_PLUGIN_ROOT}/skills/grow/formats.md`. Read that file before writing any of them: the index and the guards read these files, and a line they cannot read makes the guard ask on every call. Later sessions find the same page through the `grow` skill.
+The formats of `facts/pointers.md`, `facts/authorizations.md`, goal files, ask files, and the intent and receipt lines are in `${CLAUDE_PLUGIN_ROOT}/skills/grow/formats.md`. Read that file before writing any of them: the index and the guards read these files, and while a line cannot be read, nothing the lists allow applies and every change outside the machine asks. Later sessions find the same page through the `grow` skill.
 
 - The answer to question 4 goes into `facts/authorizations.md` only as far as the owner gave it. With no answer the file holds a title line and nothing else.
 - A pointer needs only its `what` line on day one, and `reach` as soon as a tool or command reaches the system.

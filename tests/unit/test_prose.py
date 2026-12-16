@@ -38,7 +38,7 @@ QUESTIONS = [
     "2. What have you already decided or learned that I could not find out myself?",
     "3. What outside this folder does this touch: accounts, people, money, "
     "data that is not yours to share?",
-    "4. What may I do out there without asking? Default: nothing.",
+    "4. What must I never do out there? What may I do unasked?",
 ]
 
 BLOCKERS = [
@@ -242,8 +242,11 @@ class Skills(unittest.TestCase):
                      "blocker:"):
             self.assertIn(part, body, part)
 
-    def test_init_starts_question_three_from_the_connectors(self):
-        self.assertIn("connectors this session has", split(INIT)[1])
+    def test_init_writes_a_pointer_only_where_there_is_something_to_say(self):
+        body = split(INIT)[1]
+        self.assertIn("A connector needs no pointer to be used", body)
+        self.assertIn("Do not write one pointer per connector", body)
+        self.assertIn("ask first what must never happen out there", body)
 
     def test_init_links_a_shared_repo(self):
         _, body = split(INIT)
@@ -280,7 +283,8 @@ class Skills(unittest.TestCase):
 
     def test_grow_three_rules_and_examples(self):
         _, body = split(GROW)
-        self.assertIn("Every outside system gets its pointer before its first call", body)
+        self.assertIn("An outside system gets a pointer when there is something to say about it", body)
+        self.assertNotIn("before its first call", body)
         self.assertIn("The mission repo stays private", body)
         self.assertIn("dated rows", body)
         self.assertIn("examples", body)
@@ -996,7 +1000,8 @@ class Readme(unittest.TestCase):
                                    "the agent reads.**")]
         self.assertEqual(len(mine), 1)
         for part in ("no hook can tell it from your words", "`others-text: yes`",
-                     "each outward action asks", "unattended", "prompt you can see"):
+                     "nothing `facts/authorizations.md` allows applies", "unattended",
+                     "prompt you can see"):
             self.assertIn(part, mine[0], part)
         # the pause is described once, in that line
         self.assertEqual(len([l for l in text.splitlines() if l.startswith("- **") and "others-text" in l]), 1)

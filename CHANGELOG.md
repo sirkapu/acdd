@@ -2,6 +2,28 @@
 
 Newest first. Each version says what changed for the owner of a mission, in plain words. Under "To take it" it lists what an agent does once the plugin's files are updated, because an update does not do those steps by itself. `/acdd:update` reads this file.
 
+## 0.7.0 (2026-12-16)
+
+Changed, after the first report from a mission (a notes connector, and a question on every call):
+
+- The guard no longer asks before every call to a connector. It reads each call by what it risks and asks in four cases: other people will see it (a message, a reply, a comment, an invitation, a share), it goes public, it moves money, it deletes or cancels. It also asks before a shell behind a connector. Everything else through a connector passes with no question: searching, reading, and creating, updating or moving a page. What such a call carries is still scanned for secrets, and a `never:` line still refuses it.
+- A connector needs no pointer to be used. Before, one with no pointer asked on every call, reads included, and one whose pointer had only `reach` asked on every call that was not listed.
+- The question says what the call does, in words that need no knowledge of ACDD, and names the thing: `Other people will see this, and it cannot be taken back. notes: create comment "Summary".`
+- A `never:` line now also refuses a call to a connector no pointer reaches, such as a second account of the same service, when its pattern matches.
+- An unreadable line in `facts/pointers.md` or `facts/authorizations.md` no longer makes every command ask. While there is one, nothing the lists allow applies and every change outside the machine asks; local work and reads go on.
+- An `allow:` line with `limit=` now adds up several amounts in one call.
+
+What this lets through that asked before, so that you can decide whether to list it:
+
+- A tool whose name does not say what it does. A browser's `computer` can press Send or Buy, a `sync` or a `write` can publish or spend, media generation spends credits. To have such a tool ask, list it under `say` or `ship` in its pointer.
+- A change in a place other people read: a page moved into a shared space, a board a team follows. The call does not say who can see the page.
+- After the session read other people's text, a change that needs no authorization goes on passing, so that text can get something written to your notes. What an `allow:` line covers still asks, as before.
+
+To take it:
+
+1. Nothing has to be edited. An existing mission's lists are read with the new default: what a pointer lists under `read-only`, `say` and `ship` holds as written, and so does every `allow:` and `never:` line.
+2. Lines written only to stop the questions (write tools under `read-only`, an `allow:` for the owner's own notes) are no longer needed. When the agent next edits that list, it is worth taking the write tools out of `read-only`: a call listed there has its own text scanned for secrets, and one that is not listed also has the files it names scanned.
+
 ## 0.6.0 (2026-12-15)
 
 Fixed, after an outside review of 0.5.0:

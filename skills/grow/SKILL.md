@@ -7,7 +7,7 @@ Growth only adds. A mission has the same kernel at every size, and growing puts 
 
 Three rules hold from day one, which is why nothing has to be undone later:
 
-1. Every outside system gets its pointer before its first call, and no authorization until the owner gives one.
+1. An outside system gets a pointer when there is something to say about it (an authorization or a `never:`, a tool the guard should ask about whatever its name, text from other people coming back), and no authorization until the owner gives one.
 2. The mission repo stays private; what goes public is built from it elsewhere.
 3. What must be provable later is already in dated rows.
 
@@ -27,7 +27,7 @@ There is no stage written anywhere. What a mission is can be read from what it h
 
 ## Details the recipes lean on
 
-**File formats.** When a new outside system, authorization or ask is written, or a goal file, read [formats.md](formats.md) first (`${CLAUDE_PLUGIN_ROOT}/skills/grow/formats.md`): the guards and the index read those files line by line, and a line they cannot read makes the guard ask on every call. A connector the guard asked about for want of a pointer gets its entry there the same way.
+**File formats.** When a new outside system, authorization or ask is written, or a goal file, read [formats.md](formats.md) first (`${CLAUDE_PLUGIN_ROOT}/skills/grow/formats.md`): the guards and the index read those files line by line, and while a line cannot be read, nothing the lists allow applies and every change outside the machine asks. A connector needs no pointer to be used: the guard reads each call by what it risks.
 
 **A new host.** After a pointer with a new host under `reach` is added, when the sandbox is on, run `"${CLAUDE_PLUGIN_ROOT}/bin/acdd-settings" --sandbox` again so the allowed domains match the pointers; with the sandbox on, the harness keeps shell commands from writing its settings files, so that run needs the owner's yes to run outside the sandbox.
 

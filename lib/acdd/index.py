@@ -42,7 +42,17 @@ CHECK_TIMEOUT = 120
 RULES_SHARE = 4000  # characters of the mission's root file a linked session is given
 ROOT_FILE = "AGENTS.md"
 
-TITLES = ("RULES", "UNSETTLED", "PROBLEMS", "ASKS", "GOALS", "FACTS", "CHECK", "DEBT")
+TITLES = ("RULES", "UNSETTLED", "PROBLEMS", "GUARD", "ASKS", "GOALS", "FACTS", "CHECK", "DEBT")
+# What the outward guard does with a connector, for the agent: a mission written
+# before this default has no line about it, and the guard's question is in
+# English whatever the owner speaks.
+GUARD = (
+    "- A connector needs no pointer to be used. Reads, and changes such as a new or updated page, "
+    "pass with no question. The guard asks before a call other people will see, one that goes "
+    "public, one that moves money, and one that deletes or cancels.",
+    "- Before such a call, tell the owner in one line, in the owner's language, what it does, to "
+    "whom and how much: the guard's own question is short and in English.",
+)
 NOT_FACTS = ("pointers", "authorizations", "people", "models")
 CHECK_CACHE = os.path.join("acdd", "check.json")
 # Windows cannot start a file by its first line, and says any file may be
@@ -442,6 +452,7 @@ def build(m, today: Date, session=None) -> str:
         ("RULES", _rules(m, outside) if outside is not None else []),
         ("UNSETTLED", unsettled),
         ("PROBLEMS", _problems(pointer_problems + auth_problems + goal_problems + ask_problems + tracked)),
+        ("GUARD", list(GUARD)),
         ("ASKS", _asks(asks)),
         ("GOALS", _goals(m, goals, today)),
         ("FACTS", _facts(m)),

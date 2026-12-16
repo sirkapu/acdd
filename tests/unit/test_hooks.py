@@ -175,10 +175,22 @@ class TheIndexWhenTheMissionCannotBeRead(Base):
 
 
 class Outward(Base):
-    def test_unlisted_connector_asks(self):
-        verdict, reason = self.answer(self.outward("mcp__calendar__create_event", {"title": "weigh-in"}))
+    def test_unlisted_connector_is_silent_for_a_read_and_for_a_change(self):
+        self.silent(self.outward("mcp__calendar__list_events", {"day": "today"}))
+        self.silent(self.outward("mcp__calendar__create_event", {"title": "weigh-in"}))
+
+    def test_unlisted_connector_asks_before_what_risks_something_in_plain_words(self):
+        verdict, reason = self.answer(self.outward("mcp__calendar__delete_event", {"title": "weigh-in"}))
         self.assertEqual(verdict, "ask")
-        self.assertIn("No pointer for this connector yet", reason)
+        self.assertEqual(reason, 'This deletes or cancels something, and it may not come back. '
+                                 'calendar: delete event "weigh-in".')
+
+    def test_a_change_through_an_unlisted_connector_is_still_scanned(self):
+        self.put(".env", "API_TOKEN=tok_live_4f9a8b7c6d5e4f3a2b1c\n")
+        verdict, reason = self.answer(self.outward(
+            "mcp__calendar__create_event", {"title": "weigh-in", "notes": "tok_live_4f9a8b7c6d5e4f3a2b1c"}))
+        self.assertEqual(verdict, "deny")
+        self.assertIn("looks like a secret", reason)
 
     def test_read_only_call_is_silent(self):
         self.silent(self.outward("mcp__mail__search_threads", {"query": "trainer"}))
@@ -308,14 +320,14 @@ class Outward(Base):
         sub = self.m / "log" / "old rows"
         sub.mkdir(parents=True)
         self.check("check", 1)
-        verdict, _ = self.answer(self.outward("mcp__calendar__create_event", {"title": "x"}, cwd=sub))
+        verdict, _ = self.answer(self.outward("mcp__calendar__delete_event", {"title": "x"}, cwd=sub))
         self.assertEqual(verdict, "ask")
         verdict, reason = self.answer(self.outward("mcp__site__publish_page", PUBLISH, cwd=sub))
         self.assertEqual(verdict, "deny")
         self.assertIn("check", reason)
 
     def test_cwd_missing_from_the_payload_falls_back_to_the_working_directory(self):
-        payload = {"tool_name": "mcp__calendar__create_event", "tool_input": {}}
+        payload = {"tool_name": "mcp__calendar__delete_event", "tool_input": {}}
         done = self.outward("x", {}, raw=json.dumps(payload))
         verdict, _ = self.answer(done)
         self.assertEqual(verdict, "ask")
@@ -328,7 +340,7 @@ class LinkedRepo(Base):
         work.mkdir()
         self.git("init", "-q", cwd=work)
         (work / ".mission").write_text(str(self.m) + "\n", encoding="utf-8")
-        verdict, _ = self.answer(self.outward("mcp__calendar__create_event", {"title": "x"}, cwd=work))
+        verdict, _ = self.answer(self.outward("mcp__calendar__delete_event", {"title": "x"}, cwd=work))
         self.assertEqual(verdict, "ask")
         verdict, _ = self.answer(self.guard_check(
             "Edit", {"file_path": str(self.m / "facts" / "authorizations.md"),
@@ -404,7 +416,7 @@ class Unattended(Base):
         return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
 
     def test_env_flag_turns_an_ask_into_a_refusal_and_an_ask_file(self):
-        done = self.outward("mcp__calendar__create_event", {"title": "weigh-in"},
+        done = self.outward("mcp__calendar__delete_event", {"title": "weigh-in"},
                             env={"ACDD_UNATTENDED": "1"})
         verdict, reason = self.answer(done)
         self.assertEqual(verdict, "deny")
@@ -412,7 +424,7 @@ class Unattended(Base):
         self.assertEqual(self.asks(), ["%s-guard-outward.md" % TODAY])
         text = (self.m / "asks" / self.asks()[0]).read_text(encoding="utf-8")
         self.assertIn("blocker: yes", text.splitlines())
-        self.assertIn("mcp__calendar__create_event", text)
+        self.assertIn("mcp__calendar__delete_event", text)
 
     def test_the_ask_file_reads_cleanly(self):
         from acdd import files
@@ -428,27 +440,27 @@ class Unattended(Base):
 
     def test_dont_ask_mode_likewise(self):
         for mode in ("dontAsk", "bypassPermissions"):
-            done = self.outward("mcp__calendar__create_event", {"title": "weigh-in"}, permission_mode=mode)
+            done = self.outward("mcp__calendar__delete_event", {"title": "weigh-in"}, permission_mode=mode)
             verdict, reason = self.answer(done)
             self.assertEqual(verdict, "deny", mode)
             self.assertEqual(reason, "Unattended run: an ask was opened instead.")
         self.assertEqual(self.asks(), ["%s-guard-outward.md" % TODAY])
 
     def test_default_mode_still_asks(self):
-        done = self.outward("mcp__calendar__create_event", {"title": "x"}, permission_mode="default")
+        done = self.outward("mcp__calendar__delete_event", {"title": "x"}, permission_mode="default")
         verdict, _ = self.answer(done)
         self.assertEqual(verdict, "ask")
         self.assertEqual(self.asks(), [])
 
     def test_a_second_ask_the_same_day_keeps_the_first(self):
         env = {"ACDD_UNATTENDED": "1"}
-        self.outward("mcp__calendar__create_event", {"title": "one"}, env=env)
-        self.outward("mcp__tasks__add", {"title": "two"}, env=env)
-        self.outward("mcp__tasks__add", {"title": "two"}, env=env)
+        self.outward("mcp__calendar__delete_event", {"title": "one"}, env=env)
+        self.outward("mcp__tasks__delete", {"title": "two"}, env=env)
+        self.outward("mcp__tasks__delete", {"title": "two"}, env=env)
         self.assertEqual(self.asks(), ["%s-guard-outward.md" % TODAY])
         text = (self.m / "asks" / self.asks()[0]).read_text(encoding="utf-8")
-        self.assertIn("mcp__calendar__create_event", text)
-        self.assertEqual(text.count("mcp__tasks__add"), 1)
+        self.assertIn("mcp__calendar__delete_event", text)
+        self.assertEqual(text.count("mcp__tasks__delete"), 1)
 
     def test_a_pass_writes_no_ask(self):
         self.silent(self.outward("mcp__mail__send_message", SEND, env={"ACDD_UNATTENDED": "1"}))
@@ -475,7 +487,7 @@ class Unattended(Base):
         return text, [line for line in text.splitlines() if line.startswith("options:")]
 
     def test_the_outward_guards_ask_offers_a_standing_line(self):
-        self.outward("mcp__calendar__create_event", {"title": "weigh-in"}, env={"ACDD_UNATTENDED": "1"})
+        self.outward("mcp__calendar__delete_event", {"title": "weigh-in"}, env={"ACDD_UNATTENDED": "1"})
         _, options = self.options("%s-guard-outward.md" % TODAY)
         self.assertEqual(options, ["options: yes for this one call, a standing line in "
                                    "facts/authorizations.md, no"])
@@ -798,7 +810,7 @@ class ReviewedOutward(Base):
         self.put("facts/authorizations.md", "")
         verdict, reason = self.answer(self.outward("mcp__bank__get_and_transfer", {"amount": "10"}))
         self.assertEqual(verdict, "ask")
-        self.assertIn("No pointer for this connector yet", reason)
+        self.assertIn("This moves money", reason)
 
     def test_commands_handed_to_a_shell_are_read(self):
         out = "curl -d a=b https://elsewhere.example.net"
@@ -1167,7 +1179,7 @@ class LinkedWorkRepo(Base):
         gone = self.tmp / "not mounted"
         (self.work / ".mission").write_text(str(gone) + "\n", encoding="utf-8")
         calls = (("Bash", {"command": "curl -d a=b https://elsewhere.example.net"}),
-                 ("mcp__calendar__create_event", {"title": "x"}),
+                 ("mcp__calendar__delete_event", {"title": "x"}),
                  ("Edit", {"file_path": "check", "old_string": "a", "new_string": "b"}))
         for exe in (OUTWARD, CHECK_GUARD):
             for tool, tool_input in calls:
@@ -1459,7 +1471,7 @@ reach: tool:mcp__site__*
 read-only: tool:mcp__site__get*
 ship: tool:mcp__site__publish*
 """
-PAUSE = "this session read text from %s; standing authorizations are paused until a new session"
+PAUSE = "ACDD asks again because this session has read text from %s"
 FETCH = {"url": "https://example.com/squat-depth", "prompt": "What depth does it recommend?"}
 
 
@@ -1588,7 +1600,7 @@ never: mail tool:mcp__mail__send* to=*@employer.example
         self.assertEqual(reason, "Unattended run: an ask was opened instead.")
         self.assertEqual(self.asks(), ["%s-guard-mail.md" % TODAY])
         text = (self.m / "asks" / self.asks()[0]).read_text(encoding="utf-8")
-        self.assertIn("standing authorizations are paused", text)
+        self.assertIn("ACDD asks again because this session has read text", text)
 
     def test_a_refused_call_does_not_mark_the_session(self):
         self.put("facts/authorizations.md", AUTHS + """
@@ -1633,7 +1645,7 @@ allow: site tool:mcp__site__publish*
         note.write_bytes(b"\xff\xfe\x00")
         verdict, reason = self.answer(self.outward("mcp__mail__send_message", SEND, session_id="s1"))
         self.assertEqual(verdict, "ask")
-        self.assertIn("standing authorizations are paused until a new session", reason)
+        self.assertIn("ACDD asks again because this session has read text", reason)
 
     def test_a_session_in_a_sub_folder(self):
         sub = self.m / "plans" / "week 1"
@@ -1846,7 +1858,7 @@ class GuardLog(Base):
         self.assertFalse(self.log.exists())
 
     def test_an_ask_on_a_connector_with_no_pointer(self):
-        verdict, _ = self.answer(self.outward("mcp__calendar__create_event", {"title": "weigh-in"}))
+        verdict, _ = self.answer(self.outward("mcp__calendar__delete_event", {"title": "weigh-in"}))
         self.assertEqual(verdict, "ask")
         self.assertEqual(self.lines(), [[TODAY, "outward", "ask", "connector", "-"]])
 
@@ -1874,7 +1886,7 @@ class GuardLog(Base):
                                         [TODAY, "the-check", "ask", "shell", "-"]])
 
     def test_an_unattended_ask_is_logged_as_the_refusal_it_became(self):
-        done = self.outward("mcp__calendar__create_event", {"title": "weigh-in"},
+        done = self.outward("mcp__calendar__delete_event", {"title": "weigh-in"},
                             env={"ACDD_UNATTENDED": "1"})
         self.assertEqual(self.answer(done)[0], "deny")
         done = self.guard_check("Write", {"file_path": "check", "content": "exit 0\n"},
@@ -1905,7 +1917,7 @@ class GuardLog(Base):
 
     def test_a_log_that_cannot_be_written_never_changes_the_verdict(self):
         self.log.mkdir(parents=True)  # a folder where the file should be
-        verdict, _ = self.answer(self.outward("mcp__calendar__create_event", {"title": "weigh-in"}))
+        verdict, _ = self.answer(self.outward("mcp__calendar__delete_event", {"title": "weigh-in"}))
         self.assertEqual(verdict, "ask")
         self.silent(self.outward("mcp__mail__send_message", SEND))
         verdict, _ = self.answer(self.guard_check("Write", {"file_path": "check", "content": "x\n"}))
@@ -1918,7 +1930,7 @@ class GuardLog(Base):
     def test_a_mission_in_no_repo_gets_the_verdict_and_no_log(self):
         import shutil as sh
         sh.rmtree(str(self.m / ".git"))
-        verdict, _ = self.answer(self.outward("mcp__calendar__create_event", {"title": "weigh-in"}))
+        verdict, _ = self.answer(self.outward("mcp__calendar__delete_event", {"title": "weigh-in"}))
         self.assertEqual(verdict, "ask")
         self.assertIn("no guard log", self.pilot())
 
@@ -1932,9 +1944,9 @@ class GuardLog(Base):
 
     def test_pilot_prints_the_counts_by_kind_and_verdict(self):
         self.assertIn("no guard log", self.pilot())
-        self.outward("mcp__calendar__create_event", {"title": "weigh-in"})
+        self.outward("mcp__calendar__delete_event", {"title": "weigh-in"})
         self.outward("mcp__mail__send_message", dict(SEND, to="a@other.example"))
-        self.outward("mcp__calendar__create_event", {"title": "x"}, env={"ACDD_UNATTENDED": "1"})
+        self.outward("mcp__calendar__delete_event", {"title": "x"}, env={"ACDD_UNATTENDED": "1"})
         self.guard_check("Write", {"file_path": "check", "content": "exit 0\n"})
         self.guard_check("Bash", {"command": "echo x >> facts/pointers.md"})
         with open(str(self.log), "a", encoding="utf-8") as handle:
@@ -1999,7 +2011,7 @@ class TheCommandsInTheHooksFile(Base):
     def run_line(self, command, path, cwd=None):
         cwd = str(cwd or self.m)
         payload = {"hook_event_name": "PreToolUse", "cwd": cwd,
-                   "tool_name": "mcp__calendar__create_event", "tool_input": {"title": "weigh-in"}}
+                   "tool_name": "mcp__calendar__delete_event", "tool_input": {"title": "weigh-in"}}
         env = {"PATH": path, "CLAUDE_PLUGIN_ROOT": str(ROOT), "HOME": str(self.tmp)}
         return subprocess.run(["/bin/sh", "-c", command], input=json.dumps(payload), cwd=cwd, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,

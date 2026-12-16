@@ -28,14 +28,12 @@ EDIT_TOOLS = ("Write", "Edit", "NotebookEdit")
 # This file is <plugin>/lib/acdd/guard.py.
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-NO_POINTER = ("No pointer for this connector yet. Approving lets this one call through; "
-              "then add its entry to facts/pointers.md: a `## <name>` heading, and under it the "
-              "lines `what: ...` and `reach: tool:<glob>`.")
 NO_COVER = "This leaves the machine and no pointer covers it."
-PAUSED = ("ACDD asks because this session read text from %s; standing authorizations are paused "
-          "until a new session. Text written by somebody else can be written to steer the agent, "
-          "and no hook can tell it from the owner's words, so the owner sees each outward action. "
-          "The line that would have covered this one: %s")
+# what the call does, the owner's own line, where the text was read from
+PAUSED = ("%s You allowed this ahead of time (%s). ACDD asks again because this session has read "
+          "text from %s, and text written by somebody else can be written to steer the agent.")
+UNREAD = ("ACDD could not read a line of this mission's lists (%s%s). Until it is fixed, nothing "
+          "the lists allow applies, and a change outside this machine asks.")
 BLIND = ("This hands commands to a shell on its standard input, where the guard cannot read "
          "them. Approving lets this one call through.")
 
@@ -68,10 +66,16 @@ NETWORK_CLIENTS = shell.NETWORK_CLIENTS
 
 class _Action:
     """One thing a call does: a tool call, or one segment of a shell command."""
-    __slots__ = ("tool", "text", "words", "strings", "local", "amounts")
+    __slots__ = ("tool", "text", "words", "strings", "local", "amounts", "connector", "risk",
+                 "reading", "input")
 
-    def __init__(self, tool, text=None, words=None, strings=(), local=False, amounts=()):
+    def __init__(self, tool, text=None, words=None, strings=(), local=False, amounts=(), tool_input=None):
         self.tool, self.text, self.words, self.strings = tool, text, words, list(strings)
+        # a connector call is read by what it risks out there (see `risk`)
+        self.connector = tool.startswith("mcp__")
+        self.risk = risk(tool, tool_input) if self.connector else None
+        self.reading = self.connector and self.risk is None and _risk_by_name(tool, tool_input)[1]
+        self.input = tool_input
         # a shell command that cannot reach a host it names (a search, a print)
         self.local = local
         # the amounts a connector call carries, for an allow line with a limit
@@ -108,13 +112,20 @@ def _any(patterns: Iterable[str], act: _Action) -> bool:
 
 
 def _kind(pointer, act: _Action) -> Optional[str]:
-    """"ship", "read", "say", or None when the pointer does not cover the action.
+    """"ship", "say", "read", "quiet", or None when the pointer does not cover
+    the action.
 
     A listed ship or say wins over a read-only match, so a broad read-only line
     cannot hide an action the pointer names. Read-only is a subset of what
     reaches the system: where the pointer lists a reach, a read-only pattern
     counts only for a call the reach also matches (`read-only: cmd:curl` does
-    not cover curl to some other host). Whatever else the reach matches is say.
+    not cover curl to some other host).
+
+    What the reach matches and no list names: a shell command is say. A
+    connector call is read by what it risks: say when other people see it, it
+    goes public, it moves money or it deletes; read when its name says it only
+    looks; and quiet otherwise, which passes and is scanned like anything else
+    that goes out.
     """
     if _any(pointer.ship, act):
         return "ship"
@@ -123,7 +134,229 @@ def _kind(pointer, act: _Action) -> Optional[str]:
     reached = _any(pointer.reach, act)
     if _any(pointer.read_only, act) and (reached or not pointer.reach):
         return "read"
-    return "say" if reached else None
+    if not reached:
+        return None
+    if act.connector and not act.risk:
+        return "read" if act.reading else "quiet"
+    return "say"
+
+
+# ---------------------------------------------------------------- what a connector call risks
+
+# A tool's name is read as words. The first word that says what the call does
+# decides whether it only looks: `get_comments` reads, `create_view` does not.
+_READ_WORDS = frozenset((
+    "get", "list", "search", "read", "fetch", "query", "find", "view", "show", "describe", "lookup",
+    "retrieve", "whoami", "preview", "inspect"))
+_WRITE_WORDS = frozenset((
+    "create", "update", "add", "set", "save", "edit", "write", "mark", "move", "upload", "insert",
+    "put", "make", "rename", "copy", "duplicate", "import", "generate", "run", "execute"))
+_RISK_WORDS = {word: kind for kind, words in (
+    ("delete", "delete remove trash destroy drop purge erase wipe cancel revoke terminate truncate"),
+    ("money", "pay payment purchase buy charge refund transfer subscription order checkout payout "
+              "withdraw withdrawal donate invoice renew upgrade topup rent campaign adset budget boost"),
+    ("public", "publish unpublish deploy release launch broadcast announce merge push"),
+    ("people", "send reply forward post comment invite invitation share grant notify respond tweet dm "
+               "sms schedule submit book reserve outbound dial"),
+    # a shell behind a connector: the reader of shell commands never sees it
+    ("run", "bash shell terminal powershell exec cmd"),
+) for word in words.split()}
+# two words that risk something only together
+_RISK_PAIRS = (("create", "issue", "people"), ("create", "pull", "people"), ("add", "member", "people"),
+               ("make", "public", "public"), ("go", "live", "public"), ("empty", "trash", "delete"),
+               ("run", "command", "run"), ("execute", "command", "run"), ("run", "script", "run"))
+# verbs that are never the name of a thing: one of these after a read word still counts
+_STRONG = frozenset((
+    "send", "delete", "destroy", "purge", "pay", "purchase", "buy", "publish", "deploy", "transfer",
+    "refund", "cancel", "forward", "submit"))
+# when a name carries words of more than one kind, the one that is hardest to undo
+_RISK_ORDER = ("delete", "money", "public", "people", "run")
+_RECIPIENT_KEYS = frozenset((
+    "cc", "bcc", "recipient", "recipients", "torecipients", "attendee", "attendees", "invitee",
+    "invitees", "guest", "guests"))
+_NOTIFY_KEYS = frozenset(("notify", "sendupdates", "sendnotification", "sendnotifications"))
+_PUBLIC_KEYS = frozenset(("visibility", "access", "privacy", "sharing", "audience", "status"))
+_TRASH_KEYS = frozenset(("trashed", "intrash", "deleted", "permanentdelete", "deleteoriginal"))
+_SQL_KEYS = frozenset(("sql", "query", "statement", "statements", "command", "commands"))
+_SQL_DESTROYS = re.compile(
+    r"\b(?:drop\s+(?:table|database|schema|view|index)|truncate\s+\w|delete\s+from)\b", re.IGNORECASE)
+_PHONE = re.compile(r"\+?\d[\d ().-]{6,}\d")
+_NAME_KEYS = ("title", "name", "subject", "summary", "page", "file", "filename", "path")
+_SENTENCE = {
+    "people": "Other people will see this, and it cannot be taken back.",
+    "public": "This puts something where anyone may see or use it.",
+    "money": "This moves money.",
+    "delete": "This deletes or cancels something, and it may not come back.",
+    "run": "This runs a command through a connector, where ACDD cannot read what it sends or deletes.",
+    "ship": "This publishes, deploys, releases or pays.",
+    "say": "This reaches other people, or changes something they use.",
+}
+_NO = ("", "false", "no", "none", "0")
+
+
+def _key_name(key) -> str:
+    return re.sub(r"[^a-z]", "", str(key).lower())
+
+
+def _tool_parts(tool: str) -> Tuple[str, str]:
+    """(connector, action) of a connector tool: mcp__<connector>__<action>."""
+    parts = str(tool).split("__")
+    if len(parts) > 2 and parts[0] == "mcp":
+        return parts[1], "__".join(parts[2:])
+    return "", str(tool)
+
+
+def _name_words(name: str) -> List[str]:
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    return [w.lower() for w in re.split(r"[^A-Za-z0-9]+", spaced) if w]
+
+
+def _risk_word(word: str) -> Optional[str]:
+    found = _RISK_WORDS.get(word)
+    if found is None and word.endswith("s"):
+        found = _RISK_WORDS.get(word[:-1])
+    return found
+
+
+def _risk_by_name(tool: str, tool_input=None) -> Tuple[Optional[str], bool]:
+    """(risk, whether the name says the call only looks). A tool that takes
+    what it does as an input (`action: delete`) is read with that word too."""
+    words = _name_words(_tool_parts(tool)[1])
+    if isinstance(tool_input, dict):
+        for key in ("action", "operation", "op"):
+            value = tool_input.get(key)
+            if isinstance(value, str) and len(value) <= 40:
+                words += _name_words(value)
+    first = next((w for w in words if w in _READ_WORDS or w in _WRITE_WORDS or _risk_word(w)), None)
+    if first in _READ_WORDS and not any(w in _STRONG for w in words):
+        return None, True
+    whole = set(words) | {w[:-1] for w in words if w.endswith("s")}
+    found = {_risk_word(w) for w in words}
+    found.update(kind for one, other, kind in _RISK_PAIRS if one in whole and other in whole)
+    if "draft" in whole:
+        found -= {"people", "public"}  # a draft is seen by nobody yet
+    return next((kind for kind in _RISK_ORDER if kind in found), None), False
+
+
+def _walk(value, key=""):
+    """(the name of the nearest key, a leaf) for every leaf of a tool's input."""
+    if isinstance(value, dict):
+        for k, item in value.items():
+            yield from _walk(item, _key_name(k))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _walk(item, key)
+    else:
+        yield key, value
+
+
+def _recipients(tool_input) -> List[str]:
+    """Who a call names as getting it: what stands under a key such as `cc`
+    or `attendees`, and under `to` when it is written like an address or a
+    phone number (a `to` is also where a page is moved)."""
+    found = []
+    for key, leaf in _walk(tool_input):
+        if not isinstance(leaf, str) or not leaf.strip():
+            continue
+        if key in _RECIPIENT_KEYS or (key == "to" and ("@" in leaf or _PHONE.fullmatch(leaf.strip()))):
+            found.append(leaf.strip())
+    return found
+
+
+def _notifies(tool_input) -> bool:
+    return any(key in _NOTIFY_KEYS and not isinstance(leaf, (dict, list)) and leaf is not None
+               and str(leaf).strip().lower() not in _NO for key, leaf in _walk(tool_input))
+
+
+def _goes_public(tool_input) -> bool:
+    for key, leaf in _walk(tool_input):
+        text = str(leaf).strip().lower()
+        if "public" in key and (leaf is True or text in ("true", "yes", "public", "1")):
+            return True
+        if key == "private" and (leaf is False or text in ("false", "no")):
+            return True
+        if key in _PUBLIC_KEYS and isinstance(leaf, str) and re.fullmatch(r"public|anyone|published|live", text):
+            return True
+    return False
+
+
+def _trashes(tool_input) -> bool:
+    return any(key in _TRASH_KEYS and (leaf is True or str(leaf).strip().lower() in ("true", "yes", "1"))
+               for key, leaf in _walk(tool_input))
+
+
+def _sql_destroys(tool_input) -> bool:
+    return any(key in _SQL_KEYS and isinstance(leaf, str) and _SQL_DESTROYS.search(leaf)
+               for key, leaf in _walk(tool_input))
+
+
+def reads(tool) -> bool:
+    """True when a connector tool's name says the call only looks."""
+    tool = str(tool or "")
+    return tool.startswith("mcp__") and _risk_by_name(tool)[1]
+
+
+def risk(tool, tool_input=None) -> Optional[str]:
+    """What a connector call risks out there: "people" (somebody else sees
+    it), "public", "money", "delete", or None.
+
+    "run" is a shell behind a connector, which the reader of shell commands
+    never sees.
+
+    It goes by the words of the tool's own name and by a few keys of its
+    input: a recipient, a mark that makes something public or sends it to the
+    trash, SQL that drops or deletes. That is a reading of names, and a name
+    can say nothing (a browser's `computer`, a `sync`) or the wrong thing;
+    such a call has no risk here, and what is left for it is the host's own
+    prompt and a pointer that lists the tool under `say` or `ship`.
+    """
+    tool = str(tool or "")
+    if not tool.startswith("mcp__"):
+        return None
+    if _sql_destroys(tool_input):
+        return "delete"
+    by_name, looks = _risk_by_name(tool, tool_input)
+    if by_name or looks:
+        return by_name
+    if _trashes(tool_input):
+        return "delete"
+    if _goes_public(tool_input):
+        return "public"
+    return "people" if _recipients(tool_input) or _notifies(tool_input) else None
+
+
+def _one_line(text: str, most: int = 60) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= most else text[:most - 1].rstrip() + "\u2026"
+
+
+def _plain(act: "_Action", pointer, kind: str) -> str:
+    """One sentence on what a connector call does, in words an owner who has
+    never seen a pointer can weigh: the risk, the service, the action, the
+    thing it names, and who gets it or how much it moves."""
+    connector, action = _tool_parts(act.tool)
+    service = pointer.name if pointer is not None else ""
+    if pointer is None:
+        service = re.sub(r"^claude_ai_", "", connector).replace("_", " ").strip() or connector
+    words = _name_words(action)
+    if len(words) > 1 and words[0] in (service.lower().split() or [""])[-1:]:
+        words = words[1:]  # `Notes: notes create comment` says the service twice
+    said = " ".join(words) or act.tool
+    if service:
+        said = "%s: %s" % (service, said)
+    said = "%s %s" % (_SENTENCE[act.risk or kind], said)
+    named = next((leaf for key, leaf in _walk(act.input)
+                  if key in _NAME_KEYS and isinstance(leaf, str) and leaf.strip()), None)
+    if named:
+        said += ' "%s"' % _one_line(named)
+    who = _recipients(act.input)
+    if who:
+        said += " to %s" % ", ".join(_one_line(w, 40) for w in who[:2])
+        if len(who) > 2:
+            said += " and %d more" % (len(who) - 2)
+    if act.risk == "money":
+        said += ", %g" % max(act.amounts) if act.amounts else ", the amount is not written in the call"
+    return said + "."
 
 
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
@@ -254,9 +487,14 @@ def _to_check(pattern: str, strings: List[str], unread_covers: bool = False) -> 
 def _refused(act: _Action, pointer, auths, ship: bool = False) -> Optional[Decision]:
     """The refusal a never line gives this action, when one does. It has no
     end: neither a date nor a closed goal turns a refusal the owner wrote into
-    a pass. And it holds for a read-only call as for any other."""
+    a pass. And it holds for a read-only call as for any other. With no
+    pointer given, any never line whose pattern matches refuses: a connector
+    no pointer reaches (a second account of the same service) is still
+    something the owner said no to."""
     for a in auths or ():
-        if a.kind != "never" or a.pointer != pointer.name or not _matches(a.pattern, act):
+        if a.kind != "never" or not _matches(a.pattern, act):
+            continue
+        if pointer is not None and a.pointer != pointer.name:
             continue
         blind = ""
         if a.to:
@@ -267,13 +505,37 @@ def _refused(act: _Action, pointer, auths, ship: bool = False) -> Optional[Decis
                 blind = " (no address could be read in the call to compare with to=%s)" % a.to
         said = a.sentence or "never: %s %s" % (a.pointer, a.pattern)
         return Decision("deny", "The owner said never, in facts/authorizations.md: %s%s" % (said, blind),
-                        ship, pointer.name, True)
+                        ship, pointer.name if pointer is not None else a.pointer, True)
     return None
 
 
 def _read(act: _Action, pointer, auths) -> Decision:
     """A read-only call passes, unless the owner said never to it."""
     return _refused(act, pointer, auths) or Decision("pass", "", False, pointer.name, False)
+
+
+def _quiet(act: _Action, pointer, auths) -> Decision:
+    """A connector call that risks nothing passes with no authorization,
+    unless the owner said never to it. It still carries something out, so it
+    is scanned as that."""
+    return _refused(act, pointer, auths) or Decision("pass", "", False, pointer.name, True)
+
+
+def _limited(act: _Action, pointer, auths) -> bool:
+    """True when an allow line for this action names a recipient or a limit.
+    The owner then meant the action as one that needs permission, whatever
+    its name says, so it is weighed against that line and not passed."""
+    return any(a.kind == "allow" and a.pointer == pointer.name and (a.to or a.limit is not None)
+               and _matches(a.pattern, act) for a in auths or ())
+
+
+def _what(act: _Action, pointer, kind: str) -> str:
+    if act.connector:
+        return _plain(act, pointer, kind)
+    what = " (%s)" % pointer.what if pointer.what else ""
+    if kind == "ship":
+        return "This ships through '%s'%s: it publishes, deploys, releases or pays." % (pointer.name, what)
+    return "This goes out through '%s'%s." % (pointer.name, what)
 
 
 def _authorize(act: _Action, pointer, kind: str, auths, today: Date, closed_goals,
@@ -313,9 +575,13 @@ def _authorize(act: _Action, pointer, kind: str, auths, today: Date, closed_goal
             if max(act.amounts) > a.limit:
                 notes.append("%g is over limit=%g" % (max(act.amounts), a.limit))
                 continue
+            if len(act.amounts) > 1 and sum(act.amounts) > a.limit:
+                notes.append("the amounts in this call add up to %g, over limit=%g" % (sum(act.amounts), a.limit))
+                continue
         if paused:
             # the line is not applied; everything else about the call stands
-            return Decision("ask", PAUSED % (paused, a.sentence or a.pattern), ship, pointer.name, True)
+            return Decision("ask", PAUSED % (_what(act, pointer, kind), a.sentence or a.pattern, paused),
+                            ship, pointer.name, True)
         reason = "Authorized in facts/authorizations.md: %s" % (a.sentence or a.pattern)
         if a.limit is not None:
             reason += (" Its limit=%g was compared with this call's own amount, not with what was "
@@ -323,7 +589,9 @@ def _authorize(act: _Action, pointer, kind: str, auths, today: Date, closed_goal
         return Decision("pass", reason, ship, pointer.name, True)
 
     what = " (%s)" % pointer.what if pointer.what else ""
-    if ship:
+    if act.connector:
+        reason = _plain(act, pointer, kind)
+    elif ship:
         reason = ("This ships through '%s'%s: it publishes, deploys, releases or pays. "
                   "No authorization covers it." % (pointer.name, what))
     else:
@@ -431,17 +699,29 @@ def _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mi
     m = os.path.normpath(str(mission)) if mission else (base or _NOWHERE)
 
     if tool_name.startswith("mcp__"):
-        act = _Action(tool_name, strings=_strings(tool_input, []), amounts=_amounts(tool_input, []))
+        act = _Action(tool_name, strings=_strings(tool_input, []), amounts=_amounts(tool_input, []),
+                      tool_input=tool_input)
         found = []
         for p in pointers:
             kind = _kind(p, act)
             if kind == "read":
                 found.append(_reached(_read(act, p, auths), p))
+            elif kind == "quiet" and not _limited(act, p, auths):
+                found.append(_reached(_quiet(act, p, auths), p))
             elif kind:
+                kind = "say" if kind == "quiet" else kind
                 found.append(_reached(_authorize(act, p, kind, auths, today, closed_goals, paused), p))
-        if not found:
-            return Decision("ask", NO_POINTER, False, None, True)
-        return _combine(found)
+        if found:
+            return _combine(found)
+        refused = _refused(act, None, auths)
+        if refused is not None:
+            return refused
+        # No pointer names this connector. The call is read the same way: what
+        # risks something asks, in the owner's words; the rest passes, and a
+        # change is scanned as what goes out.
+        if act.risk:
+            return Decision("ask", _plain(act, None, "say"), False, None, True)
+        return Decision("pass", "", False, None, not act.reading)
 
     if tool_name == "Bash":
         command = tool_input.get("command", "") if isinstance(tool_input, dict) else ""
@@ -503,8 +783,10 @@ def decide(tool_name, tool_input, pointers, auths, problems, today, closed_goals
     """What the outward guard answers for one tool call.
 
     `problems` are the lines of the mission's lists that could not be read.
-    While there are any, every call that is not a plain read asks, since a list
-    that was read wrongly could let something through; a refusal stays a refusal.
+    While there are any, nothing the lists allow applies and a change outside
+    the machine asks, since a list that was read wrongly could let something
+    through. Local work and reads go on, a question keeps its own words, and a
+    refusal stays a refusal.
 
     `cwd` is the session's folder and `mission` the mission's: a relative path
     is read from the first (a `cd` inside a shell command is followed), and a
@@ -524,13 +806,10 @@ def decide(tool_name, tool_input, pointers, auths, problems, today, closed_goals
     d = _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mission, resolve,
                 paused, work)
     problems = [str(p) for p in problems or ()]
-    if not problems or tool_name in READ_TOOLS + WEB_TOOLS or d.verdict == "deny":
+    if not problems or d.verdict != "pass" or not d.outward:
         return d
-    more = " (and %d more)" % (len(problems) - 1) if len(problems) > 1 else ""
-    reason = ("ACDD could not read part of this mission's lists, so it asks before anything that is "
-              "not a plain read. First problem: %s%s. Fix the line, or approve this one call."
-              % (problems[0], more))
-    return Decision("ask", reason, d.ship, d.pointer, d.outward, d.edit, d.reads)
+    more = " and %d more" % (len(problems) - 1) if len(problems) > 1 else ""
+    return Decision("ask", UNREAD % (problems[0], more), d.ship, d.pointer, d.outward, d.edit, d.reads)
 
 
 # ---------------------------------------------------------------- guard-the-check
