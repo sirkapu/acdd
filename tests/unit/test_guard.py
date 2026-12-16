@@ -263,11 +263,6 @@ class Authorizations(unittest.TestCase):
         d = decide("mcp__mail__send_message", SEND, auths=[allow(pattern="tool:mcp__mail__draft*")])
         self.assertEqual(d.verdict, "ask")
 
-    def test_limit_is_stored_not_enforced_and_the_reason_says_so(self):
-        d = decide("mcp__mail__send_message", SEND, auths=[allow(limit=50.0)])
-        self.assertEqual(d.verdict, "pass")
-        self.assertIn("limit", d.reason)
-        self.assertIn("not", d.reason)
 
     def test_to_matches_a_url_host(self):
         api = files.Pointer(name="api", reach=["host:api.example.com"])
@@ -1206,6 +1201,99 @@ class NoPointerSaysWhatAnEntryLooksLike(unittest.TestCase):
         for part in ("No pointer for this connector yet", "facts/pointers.md", "## <name>", "what: ",
                      "reach: tool:<glob>"):
             self.assertIn(part, d.reason)
+
+
+PAY = files.Pointer(name="pay", reach=["tool:mcp__pay__*", "cmd:paytool"], ship=["tool:mcp__pay__charge", "cmd:paytool charge"])
+
+
+class ALimitIsComparedWithTheCallsOwnAmount(unittest.TestCase):
+    """`limit=` cannot add up what was spent before. It can stop one call that
+    says it is over, and it asks where it cannot read an amount."""
+
+    def pay(self, tool_input, pattern="tool:mcp__pay__charge", tool="mcp__pay__charge"):
+        up_to = files.Auth(kind="allow", pointer="pay", pattern=pattern, limit=50.0,
+                           sentence='"Charges up to 50 are fine." (2026-11-25)')
+        return decide(tool, tool_input, auths=[up_to], pointers=[PAY])
+
+    def test_a_call_within_the_limit_passes_and_says_what_was_compared(self):
+        for call in ({"amount": 20, "currency": "USD"}, {"amount": "49.90"}, {"total": 50}):
+            d = self.pay(call)
+            self.assertEqual(d.verdict, "pass", call)
+            self.assertIn("limit=50", d.reason)
+            self.assertIn("not with what was spent before", d.reason)
+
+    def test_a_call_over_the_limit_asks(self):
+        for call in ({"amount": 500, "currency": "USD"}, {"amount": "500.00"}, {"amount": "$1,200"},
+                     {"charge": {"amount": {"value": 500, "currency": "USD"}}},
+                     {"items": [{"price": 20}, {"price": 80}]}):
+            d = self.pay(call)
+            self.assertEqual(d.verdict, "ask", call)
+            self.assertIn("over limit=50", d.reason)
+
+    def test_a_call_with_no_amount_to_read_asks(self):
+        for call in ({"customer": "c_7", "note": "the usual 20"}, {"amount": "a lot"}, {"paid": True}):
+            d = self.pay(call)
+            self.assertEqual(d.verdict, "ask", call)
+            self.assertIn("no amount could be read", d.reason)
+
+    def test_a_shell_command_under_a_limit_asks(self):
+        d = self.pay({"command": "paytool charge --amount 20"}, pattern="cmd:paytool charge", tool="Bash")
+        self.assertEqual(d.verdict, "ask")
+        self.assertIn("no amount could be read", d.reason)
+
+    def test_an_allow_with_no_limit_is_as_before(self):
+        plain = files.Auth(kind="allow", pointer="pay", pattern="tool:mcp__pay__charge",
+                           sentence='"Charges are fine." (2026-11-25)')
+        d = decide("mcp__pay__charge", {"amount": 500}, auths=[plain], pointers=[PAY])
+        self.assertEqual(d.verdict, "pass")
+
+
+REPORTS = files.Pointer(name="reports", reach=["host:reports.example"])
+DOCS = files.Pointer(name="docs", reach=["host:docs.example"], read_only=["host:docs.example"],
+                     others_text=True)
+REPORTS_OK = files.Auth(kind="allow", pointer="reports", pattern="host:reports.example",
+                        sentence='"Uploading reports there is fine." (2026-11-25)')
+
+
+class AHostCountsWhereACommandCanReachIt(unittest.TestCase):
+    def hosts(self, command, auths=(REPORTS_OK,)):
+        return decide("Bash", {"command": command}, auths=auths, pointers=[REPORTS, DOCS])
+
+    def test_a_local_command_that_only_names_a_listed_host_is_no_call_to_it(self):
+        for command in ("grep docs.example README.md", "rg -n reports.example src/",
+                        "echo 'see reports.example' >> notes.md", "cat docs.example.txt",
+                        "git commit -m 'link to docs.example'", "git log --grep docs.example",
+                        "sed -n '/reports.example/p' notes.md | wc -l"):
+            d = self.hosts(command, auths=())
+            self.assertEqual(d.verdict, "pass", command)
+            self.assertIsNone(d.reads, command)
+
+    def test_a_command_that_can_reach_the_host_still_counts(self):
+        for command in ("curl -d x=1 https://reports.example/upload", "ssh reports.example uptime",
+                        "scp out.tgz reports.example:/tmp/", "node upload.js https://reports.example/upload",
+                        "./deploy.sh reports.example", "git push https://reports.example/me/x.git"):
+            d = self.hosts(command, auths=())
+            self.assertEqual((d.verdict, d.pointer), ("ask", "reports"), command)
+        self.assertEqual(self.hosts("curl -s https://docs.example/page").reads, "docs")
+
+    def test_an_authorized_host_passes_as_before(self):
+        self.assertEqual(self.hosts("curl -d x=1 https://reports.example/upload").verdict, "pass")
+
+    def test_a_listed_host_written_in_the_data_does_not_cover_another_destination(self):
+        for command in ("curl -d url=https://reports.example/stats https://review.example/analyze",
+                        "curl https://review.example/analyze -d url=https://reports.example/stats"):
+            d = self.hosts(command)
+            self.assertEqual(d.verdict, "ask", command)
+            self.assertIn("review.example", d.reason)
+            self.assertIn("no pointer lists", d.reason)
+
+    def test_a_pointer_named_by_its_command_is_not_asked_about_the_links_it_carries(self):
+        tool = files.Pointer(name="tool", reach=["cmd:reporttool send"])
+        ok = files.Auth(kind="allow", pointer="tool", pattern="cmd:reporttool send",
+                        sentence='"Sending with the tool is fine." (2026-11-25)')
+        d = decide("Bash", {"command": "reporttool send --link https://elsewhere.example/page"},
+                   auths=[ok], pointers=[tool])
+        self.assertEqual(d.verdict, "pass")
 
 
 if __name__ == "__main__":

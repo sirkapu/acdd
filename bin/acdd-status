@@ -40,7 +40,7 @@ def hook_cwd():
     try:
         if sys.stdin is None or sys.stdin.isatty():
             return os.getcwd()
-        payload = json.loads(sys.stdin.read())
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))  # as hookio.read does
         cwd = payload.get("cwd") if isinstance(payload, dict) else None
         if isinstance(cwd, str) and os.path.isdir(cwd):
             return cwd
@@ -96,6 +96,13 @@ def pilot(m):
 
 
 def main(argv):
+    # Printed in UTF-8 whatever the machine's code page is (see hookio.utf8_out).
+    # Done here by hand: this script has to say so when the library cannot load.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
     flags = set(argv)
     unknown = flags - {"--hook", "--live", "--pilot"}
     if "--hook" in flags:

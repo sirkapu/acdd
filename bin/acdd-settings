@@ -50,6 +50,7 @@ why. Exit 2: not run in a mission, or an option it does not know.
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -136,6 +137,17 @@ def local_folder(start):
     return top, top
 
 
+def tracked(top, path):
+    """True when git already tracks `path` in the repository whose top is `top`."""
+    try:
+        done = subprocess.run(["git", "-C", top, "ls-files", "--error-unmatch", "--", path],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
 def exclude(top, path):
     """Add `path` to .git/info/exclude of the repository whose top is `top`,
     as a line that names it from there. False when that cannot be done."""
@@ -162,6 +174,8 @@ def exclude(top, path):
 
 
 def main(argv):
+    from acdd import hookio
+    hookio.utf8_out()
     sandbox = show = False
     for a in argv:
         if a in ("-h", "--help"):
@@ -237,6 +251,16 @@ def main(argv):
     if show:
         sys.stdout.write(text)
         return 0
+
+    if top is not None and tracked(top, path):
+        # An exclude line does not hide a file git already tracks, and this one
+        # is about to name the mission's folder and its hosts.
+        say("%s is tracked by git, so what is written to it would be committed and pushed with "
+            "the rest: the mission's path, and the hosts of its pointers. It was left as it is. "
+            "`git rm --cached %s` in %s stops the tracking and keeps the file; that changes the "
+            "repo for everybody who uses it, so it is the owner's call. Then run this again"
+            % (path, os.path.relpath(path, top).replace(os.sep, "/"), top))
+        return 1
 
     if after != before or not os.path.isfile(path):
         try:

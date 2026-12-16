@@ -32,11 +32,31 @@ _MAX_POINTER = 80
 
 
 def read() -> dict:
-    """The hook's input. Raises ValueError when it is not a JSON object."""
-    payload = json.loads(sys.stdin.read())
+    """The hook's input. Raises ValueError when it is not a JSON object.
+
+    The harness writes it as UTF-8 on every system, so the bytes are read as
+    that: on Windows Python would otherwise read them in the machine's own
+    code page, which turns an accent into two other letters (a secret is then
+    not found) and has no letter at all for some bytes (the guard then fails)."""
+    raw = sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer") else sys.stdin.read()
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8-sig")
+    payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise ValueError("the hook input is not a JSON object")
     return payload
+
+
+def utf8_out() -> None:
+    """Print in UTF-8 whatever the machine's code page is. On Windows a script
+    whose output is captured would otherwise print in that code page, and stop
+    with an error at the first letter it has no byte for (a goal written in
+    Japanese, a file name with an emoji)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
 
 
 def cwd(payload: dict) -> str:

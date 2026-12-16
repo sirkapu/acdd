@@ -107,6 +107,8 @@ def ended(signum, frame):
 
 
 def main(argv):
+    from acdd import hookio
+    hookio.utf8_out()
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return 0

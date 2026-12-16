@@ -993,5 +993,46 @@ class CachedPass(Base):
         self.assertFalse(self.passes())
 
 
+@unittest.skipUnless(GIT, "git is not installed")
+class PrivateFilesGitAlreadyTracks(Base):
+    """An ignore line does not hide a file git tracked before it was written."""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q")
+
+    def test_a_tracked_env_file_and_private_folder_are_a_problem(self):
+        self.put(".env", "A=b\n")
+        self.put("private/notes.md", "x\n")
+        self.put("private/more/deep.md", "x\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "before the mission")
+        self.put(".gitignore", ".env\nprivate/\n")
+        problems = "\n".join(section(self.build(), "PROBLEMS") or [])
+        self.assertIn(".env and private/ (2 files) are tracked by git", problems)
+        self.assertIn("git rm --cached", problems)
+
+    def test_ignored_private_files_are_no_problem(self):
+        self.put(".gitignore", ".env\nprivate/\n")
+        self.put(".env", "A=b\n")
+        self.put("private/notes.md", "x\n")
+        self.put(".env.example", "A=\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "start")
+        self.assertNotIn("tracked by git", self.build())
+
+    def test_the_work_folder_is_looked_at_too(self):
+        work = self.tmp / "work repo"
+        work.mkdir()
+        (work / ".env").write_text("JOB=x\n", encoding="utf-8")
+        for args in (["init", "-q"], ["add", "-A"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "start"]):
+            subprocess.run(["git", "-C", str(work)] + args, check=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        (work / ".mission").write_text(str(self.m) + "\n", encoding="utf-8")
+        problems = "\n".join(section(index.build(self.m, TODAY, work), "PROBLEMS") or [])
+        self.assertIn(".env is tracked by git in %s" % work, problems)
+
+
 if __name__ == "__main__":
     unittest.main()

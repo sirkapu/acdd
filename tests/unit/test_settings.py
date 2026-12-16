@@ -711,5 +711,50 @@ class WhereTheHarnessKeepsTheLocalFile(unittest.TestCase):
             self.assertEqual(self.script.local_folder(str(self.work)), (str(self.work), str(self.repo)))
 
 
+@unittest.skipUnless(shutil.which("git"), "git is not installed")
+class ALocalFileGitAlreadyTracks(Base):
+    """An exclude line does not hide a file git already tracks: what is written
+    into it (the mission's path, its hosts) would be committed with the rest."""
+    name = "my mission"
+
+    def setUp(self):
+        super().setUp()
+        self.work = self.tmp / "work repo"
+        self.local = self.work / ".claude" / "settings.local.json"
+        self.local.parent.mkdir(parents=True)
+        self.local.write_text("{}\n", encoding="utf-8")
+        self.git("init", "-q")
+        # forced: a machine's own ignore list usually names this file already
+        self.git("add", "-f", ".claude/settings.local.json")
+        self.git("commit", "-q", "-m", "start")
+        (self.work / ".mission").write_text(str(self.m) + "\n", encoding="utf-8")
+
+    def git(self, *args):
+        done = subprocess.run(
+            ["git", "-C", str(self.work), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_it_is_left_as_it_is_and_the_owner_is_told_why(self):
+        r = self.run_cli("--sandbox", cwd=self.work)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("tracked by git", r.stderr)
+        self.assertIn("git rm --cached", r.stderr)
+        self.assertEqual(self.local.read_text(encoding="utf-8"), "{}\n")
+        self.assertEqual(self.git("status", "--porcelain", "--", ".claude"), "")
+
+    def test_print_still_shows_what_would_be_written(self):
+        r = self.run_cli("--sandbox", "--print", cwd=self.work)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("my mission", r.stdout)
+
+    def test_once_git_no_longer_tracks_it_the_file_is_written(self):
+        self.git("rm", "-q", "--cached", ".claude/settings.local.json")
+        r = self.run_cli("--sandbox", cwd=self.work)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("my mission", self.local.read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

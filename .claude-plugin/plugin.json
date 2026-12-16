@@ -1,7 +1,7 @@
 {
   "name": "acdd",
   "description": "Keeps one goal on its footing across many agent sessions: a short index at session start, and two guards that ask before actions that cannot be taken back.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "author": {
     "name": "ACDD contributors"
   }

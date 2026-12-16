@@ -57,12 +57,16 @@ PATTERNS = [
     ("cloud access key id", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("code host token", re.compile(r"gh[pousr]_[A-Za-z0-9]{36,}")),
     ("chat token", re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}")),
-    ("live payment key", re.compile(r"sk_live_[A-Za-z0-9]{16,}")),
-    ("model provider key", re.compile(r"sk-[A-Za-z0-9_-]{20,}")),
+    # `sk` starts its word: `task-update-customer-documents` is not a key
+    ("live payment key", re.compile(r"(?<![A-Za-z0-9])sk_live_[A-Za-z0-9]{16,}")),
+    ("model provider key", re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}")),
     (GENERIC, re.compile(_NAMED)),
 ]
 
-_ENV_LINE = re.compile(r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]*\s*=(.*)$")
+_ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$")
+_SECRET_NAME = re.compile(r"key|token|secret|pass|pwd|credential", re.IGNORECASE)
+_MAIL = re.compile(r"[^@\s]+@[^@\s]+\.[A-Za-z]{2,}")
+_ID_NAME = re.compile(r"(?:^|[_.-])[Ii][Dd]$|[a-z]Id$")
 _ENV_COMMENT = re.compile(r"\s#")
 _HUNK = re.compile(r"^(@@+) .*? \+(\d+)(?:,(\d+))? @@+")
 _COMMIT_MARK = "\x01acdd-commit "
@@ -110,8 +114,27 @@ def _env_value(value):
     return value[:comment.start()] if comment else value
 
 
+def _setting(name, value):
+    """True for a value that is a setting and not a secret: only words, only a
+    number, one mail address, or anything under a name that ends in `id`; and
+    in every case under a name that does not say key, token, secret, password
+    or credential. `NODE_ENV=production` must not stop every sentence with the
+    word in it, nor the owner's own address every message, nor `SHEET_ID` the
+    call that reads the sheet."""
+    if _SECRET_NAME.search(name):
+        return False
+    if _ID_NAME.search(name):
+        return True
+    if all(ch.isalpha() or ch in " ._-" for ch in value):
+        return True
+    if all(ch.isdigit() or ch in " .,:+()/-" for ch in value):
+        return True
+    return bool(_MAIL.fullmatch(value))
+
+
 def read_env(path):
-    """Values of `NAME=value` lines in an env file that are long enough to look for."""
+    """Values of `NAME=value` lines in an env file that are worth looking for:
+    long enough, and not a plain setting (see _setting)."""
     try:
         if not os.path.isfile(path) or os.path.getsize(path) > MAX_BYTES:
             return []
@@ -126,8 +149,8 @@ def read_env(path):
         found = _ENV_LINE.match(line)
         if not found:
             continue
-        value = _env_value(found.group(1).strip())
-        if len(value) >= MIN_ENV_VALUE and value not in values:
+        value = _env_value(found.group(2).strip())
+        if len(value) >= MIN_ENV_VALUE and value not in values and not _setting(found.group(1), value):
             values.append(value)
     return values
 
@@ -314,6 +337,13 @@ def scan_range(revisions, env_values):
 
 
 def main(argv=None):
+    # A file name is printed as it is, in UTF-8: in a Windows code page a name
+    # with a letter it has no byte for would stop the scan, and the commit.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except (AttributeError, ValueError, OSError):
+            pass
     parser = argparse.ArgumentParser(
         prog="acdd-scan",
         description="Look for secrets in what is about to be committed or sent.",

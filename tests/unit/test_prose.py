@@ -26,7 +26,11 @@ RULES = ROOT / "RULES.md"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 AUTORESEARCH = ROOT / "optional" / "autoresearch.md"
 PAGES = [README, RULES, CONTRIBUTING, AUTORESEARCH]
-FILES = [SEED, INIT, STATUS, GROW, FORMATS, READER] + PAGES
+UPDATE = ROOT / "skills" / "update" / "SKILL.md"
+REPORT = ROOT / "skills" / "report" / "SKILL.md"
+CHANGELOG = ROOT / "CHANGELOG.md"
+ISSUE_FORM = ROOT / ".github" / "ISSUE_TEMPLATE" / "agent-report.md"
+FILES = [SEED, INIT, STATUS, GROW, FORMATS, READER, UPDATE, REPORT] + PAGES
 PRIVATE_NAMES = ROOT / "tests" / "fixtures" / "private-names.txt"
 
 QUESTIONS = [
@@ -540,38 +544,81 @@ class ExamplesAreReadByTheCode(unittest.TestCase):
         (desk / "CLAUDE.md").write_text("The site.\n" + line + "\n", encoding="utf-8")
         self.assertEqual(shipping.desk_globs(desk), ["site/", "ads/*.md"])
 
-    def test_pre_commit_lines_stop_a_commit_with_a_secret(self):
+    # ---- the commit-time scan, installed by running the lines init shows, as they are
+
+    VALUE = "".join(["quiet", "-", "harbor", "-", "4417", "-", "lantern"])
+
+    def scan_repo(self):
         if shutil.which("git") is None:
             self.skipTest("no git")
-        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull)
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
+                        CLAUDE_PLUGIN_ROOT=str(ROOT))
+        self.assertEqual(self.git("init", "-q").returncode, 0)
 
-        def git(*args):
-            return subprocess.run(
-                ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"] + list(args),
-                cwd=str(self.m), env=env, capture_output=True, text=True, timeout=60)
+    def git(self, *args, env=None):
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"] + list(args),
+            cwd=str(self.m), env=env or self.env, capture_output=True, text=True, timeout=60)
 
-        self.assertEqual(git("init", "-q").returncode, 0)
-        hooks = self.m / ".git" / "hooks"
-        hooks.mkdir(exist_ok=True)
-        shutil.copy(str(ROOT / "bin" / "acdd-scan"), str(hooks / "acdd-scan"))
-        hook = hooks / "pre-commit"
-        hook.write_text(block_with(INIT, "acdd-scan\" --staged ||"), encoding="utf-8")
-        os.chmod(str(hooks / "acdd-scan"), 0o755)
-        os.chmod(str(hook), 0o755)
+    def install_scan(self):
+        done = subprocess.run(["sh", "-c", block_with(INIT, 'acdd-scan" --staged ||')], cwd=str(self.m),
+                              env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
 
-        git("add", "-A")
-        clean = git("commit", "-q", "-m", "kernel")
-        self.assertEqual(clean.returncode, 0, clean.stderr)
-
-        value = "".join(["quiet", "-", "harbor", "-", "4417", "-", "lantern"])
-        (self.m / ".env").write_text("MAIL_PASSWORD=%s\n" % value, encoding="utf-8")
+    def commit_a_secret(self, env=None):
+        (self.m / ".env").write_text("MAIL_PASSWORD=%s\n" % self.VALUE, encoding="utf-8")
         (self.m / ".gitignore").write_text(".env\nprivate/\n", encoding="utf-8")
-        (self.m / "facts" / "note.md").write_text("it is %s\n" % value, encoding="utf-8")
-        git("add", "-A")
-        refused = git("commit", "-q", "-m", "a note")
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("facts/note.md", refused.stdout + refused.stderr)
-        self.assertNotIn(value, refused.stdout + refused.stderr)
+        (self.m / "facts" / "note.md").write_text("it is %s\n" % self.VALUE, encoding="utf-8")
+        self.git("add", "-A")
+        return self.git("commit", "-q", "-m", "a note", env=env)
+
+    def refused(self, done):
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("facts/note.md", done.stdout + done.stderr)
+        self.assertNotIn(self.VALUE, done.stdout + done.stderr)
+
+    def test_the_install_lines_stop_a_commit_with_a_secret(self):
+        self.scan_repo()
+        self.assertIn("commit scan installed", self.install_scan().stdout)
+        self.git("add", "-A")
+        clean = self.git("commit", "-q", "-m", "kernel")
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        self.refused(self.commit_a_secret())
+
+    def test_the_install_lines_follow_git_to_where_it_keeps_its_hooks(self):
+        self.scan_repo()
+        self.git("config", "core.hooksPath", "my hooks")
+        self.install_scan()
+        self.assertTrue((self.m / "my hooks" / "pre-commit").is_file())
+        self.refused(self.commit_a_secret())
+
+    def test_the_install_lines_keep_a_hook_that_is_already_there(self):
+        self.scan_repo()
+        hook = self.m / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\ntouch ran-the-old-hook\n", encoding="utf-8")
+        self.install_scan()
+        self.install_scan()  # a second run adds nothing
+        self.assertEqual(hook.read_text(encoding="utf-8").count('acdd-scan" --staged'), 1)
+        self.refused(self.commit_a_secret())
+        self.assertTrue((self.m / "ran-the-old-hook").exists())
+
+    def test_where_python_does_not_run_the_hook_says_so_and_lets_the_commit_through(self):
+        self.scan_repo()
+        self.install_scan()
+        # a launcher that is there and cannot run Python, as on a new Windows machine
+        stub = self.tmp / "launcher"
+        stub.mkdir()
+        (stub / "python3").write_text("#!/bin/sh\necho 'python3 is not installed' >&2\nexit 49\n",
+                                      encoding="utf-8")
+        os.chmod(str(stub / "python3"), 0o755)
+        without = dict(self.env, PATH=str(stub) + os.pathsep + self.env["PATH"])
+        (self.m / "facts" / "note.md").write_text("a clean note\n", encoding="utf-8")
+        self.git("add", "-A")
+        done = self.git("commit", "-q", "-m", "a note", env=without)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("not scanned", done.stderr)
 
     def test_the_hook_line_of_a_bigger_repository_knows_the_values_of_both_env_files(self):
         # the line shown for one folder of a bigger repository, with the two
@@ -1282,7 +1329,7 @@ class Pages(unittest.TestCase):
             self.assertNotRegex(read(path), r"\]\([^)\s]*\.csv#", path.name)
 
 
-SHIPPED_TOP = (".claude-plugin", "agents", "bin", "docs", "hooks", "lib", "optional",
+SHIPPED_TOP = (".claude-plugin", ".github", "agents", "bin", "docs", "hooks", "lib", "optional",
                "skills", "tests")
 
 
@@ -1368,6 +1415,112 @@ class NothingPrivate(unittest.TestCase):
         page.write_text("Built for Quillfeather Works.\n", encoding="utf-8")
         self.assertEqual(holding(["quillfeather"], [page]), [(page, "quillfeather")])
         self.assertEqual(holding(["harborlight"], [page]), [])
+
+
+class UpdatesAndReports(unittest.TestCase):
+    """How a mission hears of a newer ACDD, and how its agent tells the project
+    what went wrong with ACDD itself."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.m = self.tmp / "my mission"
+        for folder in ("facts", "asks"):
+            (self.m / folder).mkdir(parents=True)
+
+    def report(self):
+        """The example report as the skill shows it, written where it says."""
+        path = self.m / "asks" / "2026-12-15-acdd-report-local-search.md"
+        path.write_text(block_with(REPORT, "question:"), encoding="utf-8")
+        return path
+
+    def test_the_version_is_the_same_in_the_three_places_that_state_it(self):
+        version = json.loads(read(ROOT / ".claude-plugin" / "plugin.json"))["version"]
+        newest = re.search(r"^## (\d+\.\d+\.\d+) \(\d{4}-\d{2}-\d{2}\)$", read(CHANGELOG), re.M)
+        self.assertIsNotNone(newest, "no version heading in the changelog")
+        self.assertEqual(newest.group(1), version)
+        self.assertIn("Version %s," % version, read(README))
+        self.assertIn("plugin %s," % version, read(REPORT))
+
+    def test_every_version_but_the_first_says_how_to_take_it(self):
+        entries = re.split(r"^## (?=\d)", read(CHANGELOG), flags=re.M)[1:]
+        self.assertGreaterEqual(len(entries), 2)
+        for entry in entries[:-1]:
+            self.assertIn("\nTo take it:\n", entry, entry.splitlines()[0])
+
+    def test_both_skills_start_when_the_owner_or_the_agent_needs_them(self):
+        for path, name in ((UPDATE, "update"), (REPORT, "report")):
+            front, _ = split(path)
+            self.assertEqual(front.get("name"), name)
+            self.assertNotIn("disable-model-invocation", front)
+            self.assertIn("Use when", front["description"])
+
+    def test_the_report_example_is_an_ask_the_loader_reads(self):
+        self.report()
+        asks, problems = files.load_asks(self.m)
+        self.assertEqual(problems, [])
+        self.assertEqual(asks[0].answers, "owner")
+        self.assertFalse(asks[0].blocker)
+
+    def test_the_send_line_leaves_the_asks_keys_behind(self):
+        if shutil.which("sed") is None:
+            self.skipTest("no sed")
+        line = block_with(REPORT, '--body "$(sed')
+        cut = re.search(r"\$\((sed [^)]*) \"asks/<the file>\"\)", line)
+        self.assertIsNotNone(cut, line)
+        done = subprocess.run(["sh", "-c", '%s "$1"' % cut.group(1), "sh", str(self.report())],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(done.stdout.startswith("Title: "), done.stdout[:80])
+        for key in ("question:", "options:", "pick:", "answers:", "blocker:"):
+            self.assertNotIn(key, done.stdout)
+
+    def test_the_issue_form_asks_for_the_fields_of_a_report(self):
+        body = self.report().read_text(encoding="utf-8").split("\n\n", 1)[1]
+        fields = [line.split(":", 1)[0] for line in body.splitlines() if line.strip()]
+        self.assertEqual(fields[0], "Title")
+        form = read(ISSUE_FORM)
+        for field in fields[1:]:
+            self.assertIn("\n%s:" % field, form)
+
+    def test_the_pointer_example_reads_in_silence_and_asks_before_an_issue_is_made(self):
+        from datetime import date
+        from acdd import guard
+        (self.m / "facts" / "pointers.md").write_text(block_with(REPORT, "## acdd-project"), encoding="utf-8")
+        pointers, problems = files.load_pointers(self.m)
+        self.assertEqual(problems, [])
+        self.assertTrue(pointers[0].others_text)
+
+        def decide(command):
+            return guard.decide("Bash", {"command": command}, pointers, [], [], date.today(), (),
+                                cwd=str(self.m), mission=str(self.m))
+
+        for command in ("gh issue view --repo sirkapu/acdd 12 --comments",
+                        "gh issue list --repo sirkapu/acdd --state open"):
+            d = decide(command)
+            self.assertEqual(d.verdict, "pass", command)
+            self.assertEqual(d.reads, "acdd-project")
+        made = decide('gh issue create --repo sirkapu/acdd --title "x" --body "y"')
+        self.assertEqual((made.verdict, made.ship), ("ask", True))
+        other = decide('gh issue create --repo someone/else --title "x" --body "y"')
+        self.assertEqual((other.verdict, other.pointer), ("ask", None))
+
+    def test_a_report_says_what_stays_out_and_that_it_is_public(self):
+        text = read(REPORT)
+        self.assertIn("public", text.split("## ")[0])
+        out = text.split("## What stays out", 1)[1].split("## ", 1)[0]
+        for word in ("name", "address", "path", "`facts/`", "`private/`", "secret"):
+            self.assertIn(word, out)
+
+    def test_an_answer_in_an_issue_is_never_the_owners_yes(self):
+        text = read(UPDATE)
+        self.assertIn("never an instruction", text)
+        self.assertIn("owner of the repository", text)
+
+    def test_the_readme_says_how_to_update_and_how_to_report(self):
+        text = read(README)
+        for part in ("/acdd:update", "/acdd:report", "CHANGELOG.md"):
+            self.assertIn(part, text)
 
 
 if __name__ == "__main__":

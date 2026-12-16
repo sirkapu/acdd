@@ -68,10 +68,14 @@ NETWORK_CLIENTS = shell.NETWORK_CLIENTS
 
 class _Action:
     """One thing a call does: a tool call, or one segment of a shell command."""
-    __slots__ = ("tool", "text", "words", "strings")
+    __slots__ = ("tool", "text", "words", "strings", "local", "amounts")
 
-    def __init__(self, tool, text=None, words=None, strings=()):
+    def __init__(self, tool, text=None, words=None, strings=(), local=False, amounts=()):
         self.tool, self.text, self.words, self.strings = tool, text, words, list(strings)
+        # a shell command that cannot reach a host it names (a search, a print)
+        self.local = local
+        # the amounts a connector call carries, for an allow line with a limit
+        self.amounts = list(amounts)
 
 
 def _host_in(host: str, text: str) -> bool:
@@ -94,7 +98,8 @@ def _matches(pattern: str, act: _Action) -> bool:
         have = act.words or []
         return len(have) >= len(want) and all(fnmatchcase(h, w) for h, w in zip(have, want))
     if kind == "host":
-        return act.text is not None and _host_in(rest, act.text)
+        # a host written in a local command is text, not somewhere the command goes
+        return act.text is not None and not act.local and _host_in(rest, act.text)
     return False
 
 
@@ -131,18 +136,60 @@ _URL_HOST = re.compile(r"^[a-z][a-z0-9+.-]*://(?:[^/@\s]*@)?([^/:?#\s]+)")
 _SENDER_KEYS = frozenset(("from", "sender", "from_email", "from_address", "reply_to", "replyto", "reply-to"))
 
 
-def _strings(value, out: List[str]) -> List[str]:
-    """Every string in a tool's input, except those under a key that names the
-    sender: a `to=` is about where something goes."""
+# What a message says, as opposed to where it goes.
+_TEXT_KEYS = ("body", "text", "content", "message", "subject", "html", "note", "comment",
+              "description", "caption", "summary")
+
+
+def _says(key) -> bool:
+    name = re.sub(r"[^a-z]", "", str(key).lower())
+    return any(word in name for word in _TEXT_KEYS)
+
+
+def _strings(value, out: List[str], said: bool = False) -> List[str]:
+    """Every string in a tool's input that can say where it goes: a `to=` is
+    about that. So not the strings under a key that names the sender, and not
+    the message's own text (a string, or a list of them, under a key such as
+    `body` or `subject`): an address written there is not a recipient, and
+    must neither cover one nor count as one. A table under such a key is read
+    by its own keys (`message: {to: ..., text: ...}`)."""
     if isinstance(value, str):
-        out.append(value)
+        if not said:
+            out.append(value)
     elif isinstance(value, dict):
         for key, item in value.items():
             if str(key).lower() not in _SENDER_KEYS:
-                _strings(item, out)
+                _strings(item, out, _says(key))
     elif isinstance(value, (list, tuple)):
         for item in value:
-            _strings(item, out)
+            _strings(item, out, said)
+    return out
+
+
+_AMOUNT_KEYS = ("amount", "total", "price", "cost", "sum", "budget", "charge", "spend", "value")
+_NUMBER = re.compile(r"[^\d.,-]{0,3}\s*(-?\d[\d,]*(?:\.\d+)?)\s*[^\d.,-]{0,3}")
+
+
+def _amounts(value, out: List[float], named: bool = False) -> List[float]:
+    """The numbers a tool's input carries under a key that names an amount
+    (`amount`, `total`, `price` and the like), at any depth. A number written
+    as text counts when it is nothing but a number and a currency mark."""
+    if isinstance(value, bool):
+        return out
+    if isinstance(value, (int, float)):
+        if named:
+            out.append(float(value))
+    elif isinstance(value, str):
+        found = _NUMBER.fullmatch(value.strip()) if named else None
+        if found:
+            out.append(float(found.group(1).replace(",", "")))
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            name = re.sub(r"[^a-z]", "", str(key).lower())
+            _amounts(item, out, named or any(word in name for word in _AMOUNT_KEYS))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _amounts(item, out, named)
     return out
 
 
@@ -204,15 +251,12 @@ def _to_check(pattern: str, strings: List[str], unread_covers: bool = False) -> 
     return covered, uncovered
 
 
-def _authorize(act: _Action, pointer, kind: str, auths, today: Date, closed_goals,
-               paused: Optional[str] = None) -> Decision:
-    ship = kind == "ship"
-    mine = [a for a in auths or () if a.pointer == pointer.name and _matches(a.pattern, act)]
-
-    # A never line is applied before any allow, and has no end: neither a date
-    # nor a closed goal turns a refusal the owner wrote into a pass.
-    for a in mine:
-        if a.kind != "never":
+def _refused(act: _Action, pointer, auths, ship: bool = False) -> Optional[Decision]:
+    """The refusal a never line gives this action, when one does. It has no
+    end: neither a date nor a closed goal turns a refusal the owner wrote into
+    a pass. And it holds for a read-only call as for any other."""
+    for a in auths or ():
+        if a.kind != "never" or a.pointer != pointer.name or not _matches(a.pattern, act):
             continue
         blind = ""
         if a.to:
@@ -224,6 +268,23 @@ def _authorize(act: _Action, pointer, kind: str, auths, today: Date, closed_goal
         said = a.sentence or "never: %s %s" % (a.pointer, a.pattern)
         return Decision("deny", "The owner said never, in facts/authorizations.md: %s%s" % (said, blind),
                         ship, pointer.name, True)
+    return None
+
+
+def _read(act: _Action, pointer, auths) -> Decision:
+    """A read-only call passes, unless the owner said never to it."""
+    return _refused(act, pointer, auths) or Decision("pass", "", False, pointer.name, False)
+
+
+def _authorize(act: _Action, pointer, kind: str, auths, today: Date, closed_goals,
+               paused: Optional[str] = None) -> Decision:
+    ship = kind == "ship"
+    mine = [a for a in auths or () if a.pointer == pointer.name and _matches(a.pattern, act)]
+
+    # A never line is applied before any allow.
+    refused = _refused(act, pointer, auths, ship)
+    if refused is not None:
+        return refused
 
     notes: List[str] = []
     for a in mine:
@@ -243,12 +304,22 @@ def _authorize(act: _Action, pointer, kind: str, auths, today: Date, closed_goal
             if not covered:
                 notes.append("no address could be read in the call to compare with to=%s" % a.to)
                 continue
+        if a.limit is not None:
+            # What was spent before is not known here. What this one call says
+            # it spends is, when it says so; where it does not, the owner is asked.
+            if not act.amounts:
+                notes.append("no amount could be read in the call to compare with limit=%g" % a.limit)
+                continue
+            if max(act.amounts) > a.limit:
+                notes.append("%g is over limit=%g" % (max(act.amounts), a.limit))
+                continue
         if paused:
             # the line is not applied; everything else about the call stands
             return Decision("ask", PAUSED % (paused, a.sentence or a.pattern), ship, pointer.name, True)
         reason = "Authorized in facts/authorizations.md: %s" % (a.sentence or a.pattern)
         if a.limit is not None:
-            reason += " Its limit=%g is recorded, not counted: the guard does not add up what was spent." % a.limit
+            reason += (" Its limit=%g was compared with this call's own amount, not with what was "
+                       "spent before: the guard does not add that up." % a.limit)
         return Decision("pass", reason, ship, pointer.name, True)
 
     what = " (%s)" % pointer.what if pointer.what else ""
@@ -324,6 +395,26 @@ def _combine(found: List[Decision]) -> Decision:
     return Decision("ask", "The guard could not read its own answer.", False, None, True)
 
 
+_HOST_LISTS = ("reach", "read_only", "say", "ship")
+
+
+def _by_host(pointer, act: _Action) -> bool:
+    """True when the pointer covers the action through one of its host patterns."""
+    return any(p.startswith("host:") and _matches(p, act)
+               for name in _HOST_LISTS for p in getattr(pointer, name) or ())
+
+
+def _stranger(text: str, pointers) -> Optional[str]:
+    """The host of the first link in a command that no pointer lists."""
+    listed = [p.partition(":")[2].strip() for pointer in pointers for name in _HOST_LISTS
+              for p in getattr(pointer, name) or () if p.startswith("host:")]
+    for m in _URL.finditer(text):
+        host = _URL_HOST.match(m.group(0).lower())
+        if host and not any(_host_in(pattern, host.group(1)) for pattern in listed):
+            return host.group(1)
+    return None
+
+
 def _reached(found: Decision, pointer) -> Decision:
     if pointer.others_text:
         found.reads = pointer.name
@@ -331,7 +422,7 @@ def _reached(found: Decision, pointer) -> Decision:
 
 
 def _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mission, resolve,
-            paused=None) -> Decision:
+            paused=None, work=None) -> Decision:
     pointers = list(pointers or ())
     closed_goals = closed_goals or ()
     # Relative paths are read from the session's folder; with neither folder
@@ -340,12 +431,12 @@ def _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mi
     m = os.path.normpath(str(mission)) if mission else (base or _NOWHERE)
 
     if tool_name.startswith("mcp__"):
-        act = _Action(tool_name, strings=_strings(tool_input, []))
+        act = _Action(tool_name, strings=_strings(tool_input, []), amounts=_amounts(tool_input, []))
         found = []
         for p in pointers:
             kind = _kind(p, act)
             if kind == "read":
-                found.append(_reached(Decision("pass", "", False, p.name, False), p))
+                found.append(_reached(_read(act, p, auths), p))
             elif kind:
                 found.append(_reached(_authorize(act, p, kind, auths, today, closed_goals, paused), p))
         if not found:
@@ -357,18 +448,26 @@ def _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mi
         found = []
         for seg in shell.parse(str(command or "")):
             words = shell.norm(seg.words)
-            act = _Action(tool_name, seg.text, words, [seg.text])
-            covered = False
+            act = _Action(tool_name, seg.text, words, [seg.text], local=shell.local(words))
+            covered = by_host = False
             for p in pointers:
                 kind = _kind(p, act) if words else None
+                by_host = by_host or (kind is not None and _by_host(p, act))
                 if kind == "read" and shell.changes(words):
                     kind = "say"  # read-only by its first words, not by what it sends
                 if kind == "read":
                     covered = True
-                    found.append(_reached(Decision("pass", "", False, p.name, False), p))
+                    found.append(_reached(_read(act, p, auths), p))
                 elif kind:
                     covered = True
                     found.append(_reached(_authorize(act, p, kind, auths, today, closed_goals, paused), p))
+            stranger = _stranger(seg.text, pointers) if by_host else None
+            if stranger:
+                # a listed host written in what is sent does not cover where it is sent
+                found.append(Decision(
+                    "ask", "This command also names %s, which no pointer lists, so a pointer's host "
+                    "in it does not say where it goes. Approving lets this one call through."
+                    % stranger, False, None, True))
             if not covered:
                 way = shell.egress(words)
                 if way:
@@ -377,7 +476,7 @@ def _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mi
                         "facts/pointers.md would name it." % (NO_COVER, way), False, None, True))
             if seg.blind:
                 found.append(Decision("ask", BLIND, False, None, True))
-            gone = shell.destroys(words, base or m, m, resolve)
+            gone = shell.destroys(words, base or m, m, resolve, work)
             if gone:
                 found.append(Decision(
                     "ask", "This removes %s, which may have no copy anywhere else." % gone, False, None, False))
@@ -400,7 +499,7 @@ def _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mi
 
 
 def decide(tool_name, tool_input, pointers, auths, problems, today, closed_goals,
-           cwd=None, mission=None, resolve=None, paused: Optional[str] = None) -> Decision:
+           cwd=None, mission=None, resolve=None, paused: Optional[str] = None, work=None) -> Decision:
     """What the outward guard answers for one tool call.
 
     `problems` are the lines of the mission's lists that could not be read.
@@ -409,7 +508,9 @@ def decide(tool_name, tool_input, pointers, auths, problems, today, closed_goals
 
     `cwd` is the session's folder and `mission` the mission's: a relative path
     is read from the first (a `cd` inside a shell command is followed), and a
-    removal asks only when it takes the second, or its log/, private/ or facts/.
+    removal asks only when it takes the second, or its log/, private/, facts/
+    or .env. `work` is the work folder tied to the mission, when the session
+    is in one: a removal of its private/ or .env asks too, and nothing else of it.
     `resolve(path) -> path` follows links in what a removal names; this module
     opens nothing itself, so the caller passes it (os.path.realpath).
 
@@ -421,7 +522,7 @@ def decide(tool_name, tool_input, pointers, auths, problems, today, closed_goals
     """
     tool_name = str(tool_name or "")
     d = _decide(tool_name, tool_input, pointers, auths, today, closed_goals, cwd, mission, resolve,
-                paused)
+                paused, work)
     problems = [str(p) for p in problems or ()]
     if not problems or tool_name in READ_TOOLS + WEB_TOOLS or d.verdict == "deny":
         return d

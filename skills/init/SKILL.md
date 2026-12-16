@@ -12,6 +12,7 @@ The seed is short so that it can be pasted anywhere. The rest of this page is wh
 ## Before writing anything
 
 - Git is the one prerequisite. If `git` is missing, say so in one sentence and stop there, since the index, the commit-time scan and the history all rest on it.
+- The guards, the index and the scan run on Python 3. Try `python3 -c ""` first. If it does not run, say so in one sentence and carry on: the mission's files and its rules work without it, and the plugin's hooks step aside. Then leave out the steps below that run a script of the plugin (the settings, the first `check`, the status), and tell the owner that nothing is guarded or scanned until Python 3 is installed.
 - If this folder already holds work, move nothing. A goal is optional for a mission that is already running. Answer question 2 from what exists: pull the owner's standing rulings out of the old notes, each with its source line and date, and have the owner confirm the list. Existing `.env` files stay where running jobs read them.
 - For question 3, start from the connectors this session has, not from what the owner happens to remember, because the guard asks about every connector that has no pointer.
 - The lines for `AGENTS.md` are copied from the seed word for word. The role line states the role and does not restate the goal: goals change and that line would go stale.
@@ -36,14 +37,24 @@ The work folder may be one folder of a bigger repository, such as one desk of a 
 
 ## The commit-time scan
 
-Copy `${CLAUDE_PLUGIN_ROOT}/bin/acdd-scan` to `.git/hooks/acdd-scan` and make it executable. It is copied, not linked, because the plugin's folder changes with every update. Then have `.git/hooks/pre-commit` run it:
+Run these lines with the shell, as they are, at the top of every repo the mission writes to: the mission folder, and the work repo when there are two.
 
 ```
-#!/bin/sh
+hooks="$(git rev-parse --git-path hooks)"
+mkdir -p "$hooks"
+cp "${CLAUDE_PLUGIN_ROOT}/bin/acdd-scan" "$hooks/acdd-scan"
+[ -e "$hooks/pre-commit" ] || echo '#!/bin/sh' > "$hooks/pre-commit"
+grep -q 'acdd-scan" --staged' "$hooks/pre-commit" || cat >> "$hooks/pre-commit" <<'SCAN'
+python3 -c "" >/dev/null 2>&1 || { echo "acdd-scan: python3 does not run here, so this commit is not scanned for secrets" >&2; exit 0; }
 "$(dirname "$0")/acdd-scan" --staged || exit 1
+SCAN
+chmod +x "$hooks/acdd-scan" "$hooks/pre-commit"
+"$hooks/pre-commit" && echo "commit scan installed in $hooks"
 ```
 
-If a `pre-commit` hook already exists, add the line to it and leave the rest alone. Do this in every repo the mission writes to: the mission folder, and the work repo when there are two. The scan prints where a hit is and not the secret itself.
+They put the scan where git looks for its hooks: `.git/hooks/acdd-scan` and `.git/hooks/pre-commit`, unless the repo keeps its hooks somewhere else. The scan is copied, not linked, because the plugin's folder changes with every update. Both files are made executable, because git passes over a hook that is not and the commit goes through unscanned. A `pre-commit` hook that is already there keeps its lines and gets these two after them; if it ends by leaving (`exit`, `exec`), move the two lines above that. The last line runs the hook once and prints `commit scan installed` when it works; if it does not print that, fix it before going on. The scan prints where a hit is and not the secret itself.
+
+Where `python3` does not run, the hook says so at each commit and lets the commit through, as the plugin's own hooks step aside there. Tell the owner in one sentence that commits are not scanned for secrets until Python 3 is installed.
 
 When the work folder is one folder of a bigger repository, the hook would run for every commit in that repository and not only for this folder's. That changes how other people's work there is committed, so it is the owner's call: open an ask with your pick and carry on, with the scan installed in the mission folder meanwhile.
 

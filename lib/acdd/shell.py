@@ -585,6 +585,28 @@ def network(command: str) -> bool:
     return any(seg.words and norm(seg.words)[0] in NETWORK_CLIENTS for seg in parse(command))
 
 
+_LOCAL = frozenset((
+    "grep", "egrep", "fgrep", "rg", "ag", "cat", "head", "tail", "less", "more", "wc", "sed", "awk",
+    "sort", "uniq", "cut", "tr", "echo", "printf", "ls", "find", "diff", "cmp", "test", "[", "file",
+    "stat", "basename", "dirname", "jq", "tee", "touch", "mkdir", "cp", "mv", "rm", "chmod", "cd",
+    "pwd", "true", "false", "export", "which",
+))
+_GIT_FAR = frozenset(("push", "fetch", "pull", "clone", "ls-remote", "remote", "submodule", "archive"))
+
+
+def local(words: List[str]) -> bool:
+    """True for a command that works on files of this machine and cannot
+    reach a host it names: a search, a print, a copy, and git outside the
+    subcommands that talk to a remote. A host written in such a command is
+    text, not a destination. Any other program might reach it, so it is not
+    local here."""
+    if not words:
+        return False
+    if words[0] == "git":
+        return words[1:2] != [] and words[1] not in _GIT_FAR
+    return words[0] in _LOCAL
+
+
 def egress(words: List[str]) -> Optional[str]:
     """The name of a built-in way out of the machine that the words start with."""
     if not words:
@@ -617,11 +639,17 @@ def join_path(base: str, path: str) -> str:
     return os.path.normpath(os.path.join(base, p))
 
 
+_ENV = ".env"
+
+
 def _inside(path: str, m: str) -> Optional[str]:
     """"all" when `path` is the mission folder `m` or holds it; "log", "private"
-    or "facts" when it is that folder of the mission or inside it."""
+    or "facts" when it is that folder of the mission or inside it; ".env" when
+    it is the mission's env file."""
     if path == m or m.startswith(path.rstrip(os.sep) + os.sep):
         return "all"
+    if path == os.path.join(m, _ENV):
+        return _ENV
     for zone in _ZONES:
         folder = os.path.join(m, zone)
         if path == folder or path.startswith(folder + os.sep):
@@ -631,8 +659,8 @@ def _inside(path: str, m: str) -> Optional[str]:
 
 def _zone(arg: str, base: str, mission: str, resolve=None) -> Optional[str]:
     """What of the mission a removal of `arg` from the folder `base` would
-    take: "all" for the mission folder or one that holds it, or which of its
-    log/, private/, facts/. None for anything else, whatever its name.
+    take: "all" for the mission folder or one that holds it, which of its
+    log/, private/, facts/, or ".env". None for anything else, whatever its name.
     `resolve` follows links in a path, when the caller can."""
     resolve = resolve or (lambda path: path)
     if not arg:
@@ -655,6 +683,8 @@ def _zone(arg: str, base: str, mission: str, resolve=None) -> Optional[str]:
         return held
     if folder == m:
         hit = [zone for zone in _ZONES if fnmatchcase(zone, parts[wild])]
+        if not hit and fnmatchcase(_ENV, parts[wild]):
+            return _ENV
         return "all" if len(hit) == len(_ZONES) else (hit[0] if hit else None)
     if held == "all":
         below = m[len(folder.rstrip(os.sep)) + 1:].split(os.sep)[0]
@@ -662,8 +692,19 @@ def _zone(arg: str, base: str, mission: str, resolve=None) -> Optional[str]:
     return None
 
 
-def destroys(words: List[str], base: str, mission: str, resolve=None) -> Optional[str]:
-    """What a removal would take with it, when that is a folder with no copy."""
+_NO_COPY = ("private", _ENV)  # kept out of git, so nothing else holds them
+
+
+def _taken(zone: str, whole: str = "the mission folder") -> str:
+    return whole if zone == "all" else (zone if zone == _ENV else zone + "/")
+
+
+def destroys(words: List[str], base: str, mission: str, resolve=None, work=None) -> Optional[str]:
+    """What a removal would take with it, when that has no copy: the mission
+    folder or its log/, private/, facts/ (a file of private/, or .env, counts
+    on its own, since git keeps neither). `work` is the work folder tied to
+    the mission: there only its private/ and its .env count, and the folder
+    whole, because a build folder or a log there is ordinary cleanup."""
     if not words:
         return None
     cmd, args = words[0], words[1:]
@@ -674,8 +715,11 @@ def destroys(words: List[str], base: str, mission: str, resolve=None) -> Optiona
             if a.startswith("-"):
                 continue
             zone = _zone(a, base, mission, resolve)
-            if zone == "private" or (recursive and zone):
-                return "the mission folder" if zone == "all" else zone + "/"
+            if zone in _NO_COPY or (recursive and zone):
+                return _taken(zone)
+            zone = _zone(a, base, os.path.normpath(str(work)), resolve) if work else None
+            if zone in _NO_COPY or (recursive and zone == "all"):
+                return _taken(zone, "the work folder")
         return None
     if cmd == "git" and args[:1] == ["clean"]:
         flags = [a for a in args[1:] if a.startswith("-") and a != "--"]

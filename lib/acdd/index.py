@@ -210,6 +210,22 @@ def _problems(found: List[str]) -> List[str]:
     return _capped(["- " + _one(p) for p in found])
 
 
+def _tracked_private(folder, where: str = "") -> List[str]:
+    """A problem line when git already tracks `.env` or files of `private/` in
+    `folder`: an ignore line written afterwards does not hide them."""
+    names = [n for n in (_git(folder, "ls-files", "-z", "--", ".env", "private") or "").split("\0") if n]
+    found = [".env"] if ".env" in names else []
+    held = sum(1 for n in names if n.startswith("private/"))
+    if held:
+        found.append("private/ (%d file%s)" % (held, "" if held == 1 else "s"))
+    if not found:
+        return []
+    return ["%s %s tracked by git%s: an ignore line does not hide what git already tracks, so it is "
+            "pushed with the rest. `git rm --cached` stops the tracking and keeps the file; it changes "
+            "the repo for everybody who uses it, so it is the owner's call"
+            % (" and ".join(found), "is" if len(found) == 1 and held <= 1 else "are", where)]
+
+
 def _asks(asks) -> List[str]:
     # blockers first, then newest first; an ask with no date goes last
     ordered = sorted(asks, key=lambda a: a.slug, reverse=True)
@@ -415,15 +431,17 @@ def build(m, today: Date, session=None) -> str:
     gitdir = git_dir(m)
     unsettled = _unsettled(m) if gitdir else []
     debt = _debt(m) if gitdir else []
+    tracked = _tracked_private(m) if gitdir else []
     if outside is not None and git_dir(outside) not in (None, gitdir):
         top = (_git(outside, "rev-parse", "--show-toplevel") or "").rstrip("\r\n") or str(outside)
         unsettled += _unsettled(top)
         debt += _debt(top, " of %s" % _one(top, 500))
+        tracked += _tracked_private(outside, " in %s" % _one(outside, 500))
 
     sections = [
         ("RULES", _rules(m, outside) if outside is not None else []),
         ("UNSETTLED", unsettled),
-        ("PROBLEMS", _problems(pointer_problems + auth_problems + goal_problems + ask_problems)),
+        ("PROBLEMS", _problems(pointer_problems + auth_problems + goal_problems + ask_problems + tracked)),
         ("ASKS", _asks(asks)),
         ("GOALS", _goals(m, goals, today)),
         ("FACTS", _facts(m)),

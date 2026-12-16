@@ -99,12 +99,12 @@ def main():
     session = hookio.session(payload)
     paused = hookio.read_from(m, session)
     d = guard.decide(tool, tool_input, *lists, cwd=cwd, mission=m, resolve=os.path.realpath,
-                     paused=paused)
+                     paused=paused, work=repo)
     if d.verdict == "pass" and tool in guard.EDIT_TOOLS:
         # once more with the path followed through any link, as guard-the-check does
         real = os.path.realpath(cwd)
         d = guard.decide(tool, hookio.resolved(tool_input, real), *lists, cwd=real, mission=m,
-                         resolve=os.path.realpath, paused=paused)
+                         resolve=os.path.realpath, paused=paused, work=repo)
     verdict, reason = d.verdict, d.reason
     values = shipping.env_values(m, repo)
     main = mission.main_folder(cwd)  # in a git worktree, the .env is in the main checkout
@@ -121,8 +121,10 @@ def main():
                 # way for whatever is written into the request to leave
                 hits = shipping.find_secrets(
                     shipping.network_parts(tool_input.get("command", ""), cwd), values)
-            elif tool in guard.WEB_TOOLS:
-                # the same through the web tools: the address, the prompt, the query
+            elif tool in guard.WEB_TOOLS or tool.startswith("mcp__"):
+                # the same through the web tools (the address, the prompt, the
+                # query) and through a connector's read-only call: a search is
+                # sent to somebody's server
                 hits = shipping.find_secrets(shipping.web_parts(tool_input), values)
         except shipping.ShippingError as e:
             verdict, reason = "deny", "ACDD refuses this because it could not scan it: %s." % e
@@ -137,9 +139,21 @@ def main():
     # An edit to a file run in place has not happened yet, so a check result
     # says nothing about it; the checks run on the ship that follows.
     if verdict != "deny" and d.ship and not d.edit:
+        changed = shipping.changed_paths(tool, tool_input, cwd, m)
+        gap = None
+        if tool == "Bash" and shipping.checks_for(m, changed, repo):
+            # a check speaks for the files in the folder, not for commits that are not those files
+            try:
+                gap = shipping.unchecked(tool_input.get("command", ""), cwd)
+            except shipping.ShippingError as e:
+                gap = str(e)
+        if gap:
+            verdict = "deny"
+            reason = ("ACDD refuses this ship because the checks cannot speak for it: %s. "
+                      "An authorization removes the prompt, not the check." % gap)
+    if verdict != "deny" and d.ship and not d.edit:
         left = CHECK_BUDGET - (time.monotonic() - started)
-        red = shipping.run_checks(m, shipping.changed_paths(tool, tool_input, cwd, m), budget=left,
-                                  repo=repo)
+        red = shipping.run_checks(m, changed, budget=left, repo=repo)
         if red:
             verdict = "deny"
             reason = ("ACDD refuses this ship because a check is red or did not finish: %s. "

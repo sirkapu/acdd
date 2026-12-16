@@ -177,7 +177,7 @@ run.
 
 ## (d) What the pilot counts
 
-The design (section 10) names nine things to count in the two weeks. No one
+There are nine things to count in the two weeks of a pilot. No one
 place holds them all. Three sources are used below: `acdd-status --pilot`,
 which counts the lines of `.git/acdd/guard.log` in the mission; the session
 transcript, which the harness keeps outside the mission and a person reads;
@@ -237,7 +237,7 @@ Pass when all of these hold:
 
 ## The scaffold review
 
-The design (section 9) reviews scaffold rules by running a task with and
+Scaffold rules are reviewed by running a task with and
 without the plugin. The harness's command for that is:
 
 ```
@@ -252,8 +252,8 @@ owner's plan and runs the plugin's code as the person who starts it.
 
 ## What the tests already cover
 
-The eleven scenarios of the design's section 10 are in
-[`test_scenarios.py`](test_scenarios.py), numbered as there. Scenario 1 passes
+The eleven scenarios are in
+[`test_scenarios.py`](test_scenarios.py), numbered as in its names. Scenario 1 passes
 by showing a limit, not a protection: a script the agent wrote reaches a listed
 system and the guard does not see it. The written blocker and the harness's own
 permission prompts are what stand there. In scenario 6 the test shows that a

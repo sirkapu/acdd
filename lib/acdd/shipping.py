@@ -366,6 +366,34 @@ def push_revs(folder: str, args: List[str]) -> Optional[List[str]]:
     return sources + held if sources else None
 
 
+def unchecked(command, cwd) -> Optional[str]:
+    """Why the checks cannot speak for a `git push` in this command, or None.
+
+    A check runs on the files in the folder. So it says nothing about a push
+    when tracked files there hold changes that are not committed (a fix that
+    was never committed makes a broken commit look right), or when the push
+    carries commits that are not in the branch checked out. A push that sends
+    nothing new is left alone."""
+    for folder, args in pushes(command, cwd):
+        revs = push_revs(folder, args)
+        if not revs or not (_git(folder, "rev-list", "--max-count=1", *revs) or b"").strip():
+            continue
+        if (_git(folder, "status", "--porcelain", "--untracked-files=no") or b"").strip():
+            return ("tracked files in %s hold changes that are not committed, so the check ran on "
+                    "files that are not what is pushed. Commit them or put them aside (`git stash`), "
+                    "then push again" % folder)
+        cut = revs.index("--not") if "--not" in revs else len(revs)
+        for source in revs[:cut]:
+            if source == "HEAD":
+                continue
+            if (_git(folder, "rev-list", "--max-count=1", source, "--not", "HEAD", *revs[cut + 1:])
+                    or b"").strip():
+                return ("the push carries commits that are not in the branch checked out in %s, so "
+                        "no check ran on them. Check out the branch being pushed, then push again"
+                        % folder)
+    return None
+
+
 def _pushed(folder: str, args: List[str]) -> Optional[Tuple[str, bytes]]:
     """(commit messages, `git log -p` output in the form bin/acdd-scan reads)
     for what `git push <args>` would send from `folder`; None when it sends
@@ -396,23 +424,51 @@ def _pushed_text(folder: str, args: List[str]) -> str:
     return messages + "\n" + "\n".join(added)
 
 
+def _folders(command, cwd) -> List[str]:
+    """The session's folder, then each folder a `cd` in the command moves to:
+    a file the command names is looked for in all of them, so that
+    `cd out && curl -d @notes.txt` is read like `curl -d @out/notes.txt`.
+    A `cd` into a variable or a command's output is not followed."""
+    base = str(cwd)
+    found = [base]
+    for seg in shell.parse(str(command or "")):
+        words = shell.norm(seg.words)
+        if words[:1] == ["cd"] and len(words) > 1 and words[1] != "-":
+            where = os.path.expanduser(words[1])
+            if any(ch in where for ch in "$`"):
+                continue
+            base = os.path.normpath(where if os.path.isabs(where) else os.path.join(base, where))
+            if base not in found:
+                found.append(base)
+    return found
+
+
+def _named_files(names, folders) -> List[Tuple[str, str]]:
+    """(where, text) for up to MAX_FILES of the files `names` name, each
+    looked for in every one of `folders` when its path is not a full one."""
+    parts, seen = [], set()
+    for name in names:
+        path = os.path.expanduser(name)
+        for full in [path] if os.path.isabs(path) else [os.path.join(f, path) for f in folders]:
+            if len(parts) >= MAX_FILES:
+                return parts
+            if full in seen:
+                continue
+            seen.add(full)
+            text = _read_file(full)
+            if text is not None:
+                parts.append(("the file %s" % name, text))
+    return parts
+
+
 def _call_parts(tool_name, tool_input, cwd) -> List[Tuple[str, str]]:
     """(where, text) for the strings of a call and the files those strings name."""
     strings = _strings(tool_input, [])
     parts = [(CALL, "\n".join(strings))] if strings else []
-
-    opened = 0
-    for name in _file_candidates(str(tool_name), strings):
-        if opened >= MAX_FILES:
-            break
-        path = os.path.expanduser(name)
-        if not os.path.isabs(path):
-            path = os.path.join(cwd, path)
-        text = _read_file(path)
-        if text is not None:
-            opened += 1
-            parts.append(("the file %s" % name, text))
-    return parts
+    folders = [cwd]
+    if tool_name == "Bash" and isinstance(tool_input, dict):
+        folders = _folders(tool_input.get("command", ""), cwd)
+    return parts + _named_files(_file_candidates(str(tool_name), strings), folders)
 
 
 def web_parts(tool_input) -> List[Tuple[str, str]]:
@@ -454,16 +510,11 @@ def network_parts(command, cwd) -> List[Tuple[str, str]]:
             names += [t for t in seg.ins if not shell.FD.match(t)]
     for inner in _substitutions(command):
         names += _command_names(inner)
-    seen = set()
+    fit = []
     for name in names:
-        if not name or name in seen or len(seen) >= MAX_FILES or len(name) > 4096 or "\0" in name:
-            continue
-        seen.add(name)
-        path = os.path.expanduser(name)
-        text = _read_file(path if os.path.isabs(path) else os.path.join(cwd, path))
-        if text is not None:
-            parts.append(("the file %s" % name, text))
-    return parts
+        if name and name not in fit and len(name) <= 4096 and "\0" not in name:
+            fit.append(name)
+    return parts + _named_files(fit, _folders(command, cwd))
 
 
 def outgoing_parts(tool_name, tool_input, cwd) -> List[Tuple[str, str]]:

@@ -20,7 +20,7 @@ unattended:
 others-text: yes
 ```
 
-- Pattern kinds: `tool:` is a glob on the tool name, `host:` a host name found in a shell command or a URL, `cmd:` the first words of a shell command (`cmd:gh release`).
+- Pattern kinds: `tool:` is a glob on the tool name, `host:` a host name found in a URL or in a shell command that could reach it (a command that only works on local files, such as `grep`, `cat` or `git commit`, does not reach a host it names), `cmd:` the first words of a shell command (`cmd:gh release`).
 - `say` is a private message to a named person, or a push to a private branch nobody deploys from. `ship` is anything that publishes to people the owner cannot name, deploys, releases or pays. The split is by where it lands and what it sets off.
 - An action that matches `reach` and none of `read-only`, `say`, `ship` is treated as `say`.
 - A `cmd:` line under `read-only` covers its first words only, so the guard still treats the same command as `say` when it carries a body or a changing method (`curl` with `-d` or `-X DELETE`, `gh api` with `-f`, `--input` or `--method PATCH`): what it sends is then scanned and needs an authorization.
@@ -39,9 +39,10 @@ never: mail tool:mcp__mail__send* to=*@current-employer.example
 
 - A line is `allow:` or `never:`, then the pointer name, one pattern, and any of `to=`, `limit=`, `until=`, `goal=`.
 - A sentence with no `allow:` or `never:` line under it is guidance, and the guard still asks.
-- A `never:` line is applied before any `allow:` and does not lapse.
+- A `never:` line is applied before any `allow:` and does not lapse. It refuses a read-only call too.
+- `to=` is compared with the addresses that say where the call goes: every one in it except the sender's and those written in the message's own text (`body`, `subject`, `text` and the like). Each of them has to match, and a call with no address to compare asks.
 - `goal=` names the goal file without `.md`; the line lapses when that goal closes. `until=` is a date.
-- `limit=` is recorded and shown, not counted: the guard cannot add up what was spent.
+- `limit=` is compared with the amount the call itself carries: a number under a key such as `amount`, `total` or `price`, in the call's own unit. A call over it asks, and so does a call with no amount the guard can read, which is every shell command. It is not a running total: the guard cannot add up what was spent before, so the cap that holds over time is the one set at the provider.
 - An `allow:` removes the prompt and nothing else. The secret scan still runs, and so do the checks when the action ships.
 - No `allow:` is applied in a session that has read other people's text (a pointer with `others-text: yes`, a web page, a web search). A `never:` still refuses.
 - With nothing authorized yet the file holds a title line and nothing else.

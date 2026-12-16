@@ -133,13 +133,13 @@ class ScanText(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / ".env"
             p.write_text(
-                "# comment\n\nA=" + ENV_VALUE + "\nexport B='quoted value here'\n"
-                'C="double quoted one"\nEMPTY=\nSHORT=abc\nnot a line\n',
+                "# comment\n\nA=" + ENV_VALUE + "\nexport B='quoted value 4 here'\n"
+                'C="double quoted 1"\nEMPTY=\nSHORT=abc\nnot a line\n',
                 encoding="utf-8",
             )
             self.assertEqual(
                 self.scan.read_env(str(p)),
-                [ENV_VALUE, "quoted value here", "double quoted one"],
+                [ENV_VALUE, "quoted value 4 here", "double quoted 1"],
             )
             self.assertEqual(self.scan.read_env(str(Path(d) / "absent")), [])
             self.assertEqual(self.scan.read_env(d), [])
@@ -556,6 +556,56 @@ class NamedSecretInTheWaysItUsuallySits(unittest.TestCase):
         ):
             with self.subTest(line=line):
                 self.assertEqual(self.scan.scan_text(line, []), [])
+
+
+class OrdinaryWordsAreNotSecrets(unittest.TestCase):
+    """A scan that stops on ordinary words gets switched off, so these pass."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scan = load_scan()
+
+    def env(self, text):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / ".env"
+            p.write_text(text, encoding="utf-8")
+            return self.scan.read_env(str(p))
+
+    def test_a_key_shape_inside_a_longer_word_is_not_a_hit(self):
+        for line in ("see task-update-customer-documents for the steps",
+                     "the risk-assessment-for-the-new-customers page",
+                     "run ask_" + "live_" + "abcdefghijklmnop1234 again"):
+            with self.subTest(line=line):
+                self.assertEqual(self.scan.scan_text(line, []), [])
+
+    def test_a_key_that_starts_its_word_is_still_a_hit(self):
+        for name in ("model provider key", "live payment key"):
+            for line in (SAMPLES[name], "use " + SAMPLES[name] + " here", 'x="' + SAMPLES[name] + '"',
+                         "key=" + SAMPLES[name], "(" + SAMPLES[name] + ")"):
+                with self.subTest(line=line):
+                    self.assertIn(name, self.scan.scan_text(line, []))
+
+    def test_a_setting_in_the_env_file_is_not_looked_for(self):
+        self.assertEqual(self.env(
+            "NODE_ENV=production\nAPP_NAME='My Small Shop'\nSMTP_HOST=smtp.mailhost.example\n"
+            "MAIL_USER=ana.perez@work.example\nCHAT_ID=1234567890\nPHONE=+57 300 123 4567\n"), [])
+
+    def test_a_setting_is_looked_for_when_its_name_says_secret(self):
+        self.assertEqual(self.env(
+            "DB_PASSWORD=correcthorse\nAPI_KEY=abcdefghij\nMAIL_TOKEN=ana.perez@work.example\n"
+            "CLIENT_SECRET=1234567890\n"),
+            ["correcthorse", "abcdefghij", "ana.perez@work.example", "1234567890"])
+
+    def test_an_id_is_a_setting_because_connectors_are_handed_ids_all_day(self):
+        # a sheet, a database, a chat: the call that reads it names it
+        self.assertEqual(self.env(
+            "SHEET_ID=1AbC2dEf3GhI4jKl\nNOTION.DATABASE-ID=0a1b2c3d4e5f\nfolderId=9z8y7x6w5v\n"), [])
+        self.assertEqual(self.env("ACCESS_KEY_ID=abc123def456\nIDENTITY=zz99yy88xx77\n"),
+                         ["abc123def456", "zz99yy88xx77"])
+
+    def test_a_value_that_mixes_letters_and_digits_is_looked_for_under_any_name(self):
+        self.assertEqual(self.env("NOTE=" + ENV_VALUE + "\nHOOK=https://hooks.example/T0/B0\n"),
+                         [ENV_VALUE, "https://hooks.example/T0/B0"])
 
 
 if __name__ == "__main__":
