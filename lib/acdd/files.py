@@ -31,6 +31,9 @@ _TEXT_KEYS = {"what": "what", "secret": "secret", "proof": "proof"}
 _AUTH_OPTIONS = ("to", "limit", "until", "goal")
 
 _KEY_LINE = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)\s*:\s*(.*)$")
+# Files a folder of records may hold that are not records: a context file at
+# every layer, a generated index. Compared in lower case, since a disk may fold it.
+NOT_RECORDS = frozenset(("claude.md", "agents.md", "context.md", "gemini.md", "readme.md", "index.md", "log.md"))
 _HEADING = re.compile(r"^(#+)\s*(.*)$")
 _RULE = re.compile(r"^(allow|never)\s*:\s*(.*)$", re.IGNORECASE)
 _OPTION = re.compile(r"^(%s)=(.*)$" % "|".join(_AUTH_OPTIONS))
@@ -346,7 +349,8 @@ def _markdown_files(m, folder: str) -> Tuple[List[Path], List[str]]:
     try:
         found = sorted(
             (p for p in (Path(m) / folder).iterdir()
-             if p.suffix == ".md" and not p.name.startswith(".") and p.is_file()),
+             if p.suffix == ".md" and not p.name.startswith(".") and p.is_file()
+             and p.name.lower() not in NOT_RECORDS),
             key=lambda p: p.name,
         )
     except FileNotFoundError:
@@ -357,12 +361,33 @@ def _markdown_files(m, folder: str) -> Tuple[List[Path], List[str]]:
 
 
 def _key_values(text: str) -> Dict[str, Tuple[str, int]]:
-    """key -> (value, line number); the first line with a key wins."""
+    """key -> (value, line number); the first line with a key wins.
+
+    A block between two `---` lines at the very top is a header another reader
+    may have asked for. Its keys count only where the lines below do not have
+    them, so a `date:` written there cannot replace the file's own."""
+    lines = text.splitlines()
+    header_ends = 0
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                header_ends = i + 1
+                break
     out: Dict[str, Tuple[str, int]] = {}
-    for n, raw in enumerate(text.splitlines(), 1):
+    header: Dict[str, Tuple[str, int]] = {}
+    for n, raw in enumerate(lines, 1):
         pair = _KEY_LINE.match(raw.strip())
-        if pair:
-            out.setdefault(_key(pair.group(1)), (pair.group(2).strip(), n))
+        if not pair:
+            continue
+        value = pair.group(2).strip()
+        if n <= header_ends:
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1].strip()
+            header.setdefault(_key(pair.group(1)), (value, n))
+        else:
+            out.setdefault(_key(pair.group(1)), (value, n))
+    for key, found in header.items():
+        out.setdefault(key, found)
     return out
 
 

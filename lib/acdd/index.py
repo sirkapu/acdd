@@ -42,7 +42,7 @@ CHECK_TIMEOUT = 120
 RULES_SHARE = 4000  # characters of the mission's root file a linked session is given
 ROOT_FILE = "AGENTS.md"
 
-TITLES = ("RULES", "UNSETTLED", "PROBLEMS", "GUARD", "ASKS", "GOALS", "FACTS", "CHECK", "DEBT")
+TITLES = ("RULES", "UNSETTLED", "PROBLEMS", "GUARD", "ASKS", "GOALS", "FACTS", "CHECK", "DEBT", "FILES")
 # What the outward guard does with a connector, for the agent: a mission written
 # before this default has no line about it, and the guard's question is in
 # English whatever the owner speaks.
@@ -54,6 +54,16 @@ GUARD = (
     "whom and how much: the guard's own question is short and in English.",
 )
 NOT_FACTS = ("pointers", "authorizations", "people", "models")
+# How the two files a session writes most are shaped, so that writing one costs
+# no reading. Measured on 2026-12-17 over 208 fresh sessions: with a log's
+# columns here, recording a measurement took half the tool calls; a path to the
+# formats page made the strongest model read that page and spend more, so none
+# is printed. The section comes last: it is the first thing a full index drops.
+ASK_SHAPE = ("- A new ask is asks/<date>-<slug>.md, one `key: value` a line: question, options, pick, if-silent, "
+             "answers, goal, date, blocker. `pick` is your own choice and work goes on with it; `blocker: yes` "
+             "only at one of the four blockers.")
+ROW = "- A measurement is one new last row, with its date and how it was measured."
+FILES_LIMIT = 1000  # characters for the whole section
 CHECK_CACHE = os.path.join("acdd", "check.json")
 # Windows cannot start a file by its first line, and says any file may be
 # executed, so there a check is handed to `sh` (Git for Windows has one).
@@ -318,7 +328,8 @@ def _goals(m, goals, today: Date) -> List[str]:
 def _facts(m) -> List[str]:
     try:
         names = sorted(p.stem for p in (Path(m) / "facts").iterdir()
-                       if p.is_file() and not p.name.startswith("."))
+                       if p.is_file() and not p.name.startswith(".")
+                       and p.name.lower() not in files.NOT_RECORDS)
     except OSError:
         return []
     return ["- " + _one(n) for n in names if n not in NOT_FACTS]
@@ -406,6 +417,74 @@ def _debt(m, where: str = "") -> List[str]:
 
 # ---------------------------------------------------------------- the index
 
+def _lapsed_for_no_file(m, auths) -> List[str]:
+    """An allow line whose goal= names no file: the guard takes the goal for
+    closed and asks every time, and nothing else says why."""
+    paths, problems = files._markdown_files(m, "goals")
+    if problems:
+        return []
+    known = {p.stem for p in paths}
+    out = []
+    for a in auths:
+        if a.kind == "allow" and a.goal and a.goal not in known:
+            line = ("%s: goal=%s names no file in goals/, so that allow line is not applied "
+                    "(the name is the file's, without .md)" % (files.AUTHS, a.goal))
+            if line not in out:
+                out.append(line)
+    return out
+
+
+def _first_row(m, rel: str) -> Optional[str]:
+    """The first line of a data file inside the mission, or None."""
+    try:
+        root = Path(m).resolve()
+        real = (root / rel).resolve()
+        inside = [part.lower() for part in real.relative_to(root).parts]
+        # what the deny rules keep away from the agent is not printed to it either
+        if not inside or inside[0] == "private" or inside[-1] == ".env" or not real.is_file():
+            return None
+        with open(str(real), "rb") as handle:
+            raw = handle.read(2048)
+    except (OSError, ValueError, RuntimeError):  # RuntimeError: a link that loops, before 3.12
+        return None
+    rows = raw.decode("utf-8-sig", "replace").replace("\x00", "").splitlines()
+    return (rows[0].strip() if rows else "") or None
+
+
+def _files(m, goals) -> List[str]:
+    named: List[str] = []
+    for g in goals:
+        parts = g.know.split()
+        if g.closed is None and len(parts) >= 3 and parts[0] == "data":
+            rel = " ".join(parts[1:-1])
+            if rel not in named:
+                named.append(rel)
+    try:
+        logs = sorted("log/" + p.name for p in (Path(m) / "log").iterdir()
+                      if p.suffix == ".csv" and p.is_file() and not p.name.startswith("."))
+    except OSError:
+        logs = []
+    lines = [ASK_SHAPE]
+    room = FILES_LIMIT - len(ASK_SHAPE) - len(ROW) - 30  # 30: the "+N more" line and the line breaks around it
+    shown = left = 0
+    for rel in named + [name for name in logs if name not in named]:
+        head = _first_row(m, rel)
+        if head is None:
+            continue
+        line = "- %s: %s" % (_one(rel, 100), _one(head, 160))
+        if left or len(line) + 1 > room:
+            left += 1
+            continue
+        room -= len(line) + 1
+        shown += 1
+        lines.append(line)
+    if left:
+        lines.append("- +%d more in log/" % left)
+    if shown or left:
+        lines.append(ROW)
+    return lines
+
+
 def _cut(text: str) -> str:
     if len(text) <= LIMIT:
         return text
@@ -435,7 +514,7 @@ def build(m, today: Date, session=None) -> str:
     m = Path(m)
     outside = _outside(session, m)
     _, pointer_problems = files.load_pointers(m)
-    _, auth_problems = files.load_auths(m)
+    auths, auth_problems = files.load_auths(m)
     goals, goal_problems = files.load_goals(m)
     asks, ask_problems = files.load_asks(m)
     gitdir = git_dir(m)
@@ -451,13 +530,15 @@ def build(m, today: Date, session=None) -> str:
     sections = [
         ("RULES", _rules(m, outside) if outside is not None else []),
         ("UNSETTLED", unsettled),
-        ("PROBLEMS", _problems(pointer_problems + auth_problems + goal_problems + ask_problems + tracked)),
+        ("PROBLEMS", _problems(pointer_problems + auth_problems + _lapsed_for_no_file(m, auths)
+                               + goal_problems + ask_problems + tracked)),
         ("GUARD", list(GUARD)),
         ("ASKS", _asks(asks)),
         ("GOALS", _goals(m, goals, today)),
         ("FACTS", _facts(m)),
         ("CHECK", _check(m, gitdir, outside, today)),
         ("DEBT", debt),
+        ("FILES", _files(m, goals)),
     ]
     blocks = ["ACDD index, %s (mission: %s)" % (today.isoformat(), _one(m, 500))]
     blocks += ["\n".join([title] + lines) for title, lines in sections if lines]

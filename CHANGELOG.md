@@ -2,6 +2,27 @@
 
 Newest first. Each version says what changed for the owner of a mission, in plain words. Under "To take it" it lists what an agent does once the plugin's files are updated, because an update does not do those steps by itself. `/acdd:update` reads this file.
 
+## 0.7.1 (2026-12-18)
+
+Added, after measuring what an agent spends finding its way in a mission (208 fresh sessions on a made-up mission, four ways of routing, two sizes, three models):
+
+- The index ends with a short section, FILES: how an ask is written, and the columns of each log, the ones your open goals name first. With the columns there, recording a measurement took half the tool calls. It is capped at 1,000 characters and is the first thing a full index drops.
+- Nothing else was added, on purpose. A map in the root file and a context file in every folder did not make the sessions cheaper or more often right, and a path to the formats page made the strongest model read that page and spend more.
+
+Fixed:
+
+- A `CLAUDE.md`, `AGENTS.md`, `CONTEXT.md`, `README.md`, `index.md` or `log.md` placed in `goals/`, `asks/` or `facts/` was read as a broken goal, a broken ask or a fact. It is now passed over, so a mission may keep a context file at every layer.
+- A block between two `---` lines at the top of a goal or an ask could replace the file's own `date` or `deadline` without a word. The lines below it now win.
+- An `allow:` line whose `goal=` names no file made the guard ask every time and say the goal was closed. The index now names it under PROBLEMS.
+- The hooks looked for Python only as `python3`. They now try `python3`, then `python`, then `py`, and pass over one older than 3.8. The second and third names are what the usual Windows installer gives; they have been run on a Mac with a stand-in, not on Windows.
+- `/acdd:init` typed in a folder that is already a mission adds the goal and stops, and a root file that was already there is committed and kept, not written over.
+- `/acdd:report` has the agent search the report for the mission's own names, paths and addresses before you read it, since the guard's question now carries them.
+
+To take it:
+
+1. Nothing has to be edited. The new section and the fixes come with the plugin's files.
+2. On a machine where Python answers only to `python` or `py`, the commit-time scan of a mission set up before this version still asks for `python3`: in `.git/hooks/pre-commit` replace the two lines that end in `acdd-scan" --staged || exit 1` with the three that `skills/init/SKILL.md` now shows.
+
 ## 0.7.0 (2026-12-16)
 
 Changed, after the first report from a mission (a notes connector, and a question on every call):

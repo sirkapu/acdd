@@ -12,8 +12,9 @@ The seed is short so that it can be pasted anywhere. The rest of this page is wh
 ## Before writing anything
 
 - Git is the one prerequisite. If `git` is missing, say so in one sentence and stop there, since the index, the commit-time scan and the history all rest on it.
-- The guards, the index and the scan run on Python 3. Try `python3 -c ""` first. If it does not run, say so in one sentence and carry on: the mission's files and its rules work without it, and the plugin's hooks step aside. Then leave out the steps below that run a script of the plugin (the settings, the first `check`, the status), and tell the owner that nothing is guarded or scanned until Python 3 is installed.
-- If this folder already holds work, move nothing. A goal is optional for a mission that is already running. Answer question 2 from what exists: pull the owner's standing rulings out of the old notes, each with its source line and date, and have the owner confirm the list. Existing `.env` files stay where running jobs read them.
+- The guards, the index and the scan run on Python 3. The hooks try `python3`, then `python`, then `py`, and take the first that is Python 3.8 or later; try them in that order yourself. If none runs, say so in one sentence and carry on: the mission's files and its rules work without it, and the plugin's hooks step aside. Then leave out the steps below that run a script of the plugin (the settings, the first `check`, the status), and tell the owner that nothing is guarded or scanned until Python 3 is installed. Where Python answers only to `python` or `py`, start each script of the plugin with that name in front (`python "${CLAUDE_PLUGIN_ROOT}/bin/acdd-status"`; with `py`, set `PYLAUNCHER_NO_SEARCH_PATH=1` first), since the scripts' own first line asks for `python3`.
+- If the folder already holds `facts/pointers.md` or a `.mission` file, it is a mission: write the new goal as one file in `goals/` and stop. Running the seed again there would rewrite the root file and ask the owner about every list.
+- If this folder already holds work, move nothing. A goal is optional for a mission that is already running. Answer question 2 from what exists: pull the owner's standing rulings out of the old notes, each with its source line and date, and have the owner confirm the list. Existing `.env` files stay where running jobs read them. An `AGENTS.md` or `CLAUDE.md` that is already there, in any letter case, is not written over: commit it as it is first (after `git init`, when the folder was not a repo), put what still holds under the seed's lines in `AGENTS.md` or into `facts/` with its source line, and only then make `CLAUDE.md` the one line.
 - For question 3, write a pointer for a system only when there is something to say about it: an authorization or a `never:`, a tool whose name does not say that it sends, publishes, spends or deletes (list it under `say` or `ship`), or text written by other people coming back (`others-text: yes`, for an inbox or a public tracker). A connector needs no pointer to be used: the guard reads each call by what it risks. Do not write one pointer per connector.
 - For question 4, ask first what must never happen out there (never write to a certain person, never delete, never pay) and write each answer as a `never:` line. Then say what the guard does with no line at all: reads and changes in the owner's own space pass, and it asks before what other people will see, what goes public, what moves money and what deletes.
 - The lines for `AGENTS.md` are copied from the seed word for word. The role line states the role and does not restate the goal: goals change and that line would go stale.
@@ -46,8 +47,9 @@ mkdir -p "$hooks"
 cp "${CLAUDE_PLUGIN_ROOT}/bin/acdd-scan" "$hooks/acdd-scan"
 [ -e "$hooks/pre-commit" ] || echo '#!/bin/sh' > "$hooks/pre-commit"
 grep -q 'acdd-scan" --staged' "$hooks/pre-commit" || cat >> "$hooks/pre-commit" <<'SCAN'
-python3 -c "" >/dev/null 2>&1 || { echo "acdd-scan: python3 does not run here, so this commit is not scanned for secrets" >&2; exit 0; }
-"$(dirname "$0")/acdd-scan" --staged || exit 1
+export PYLAUNCHER_NO_SEARCH_PATH=1; py=; for p in python3 python py; do "$p" -c "import sys; sys.exit(sys.version_info < (3, 8))" >/dev/null 2>&1 && { py=$p; break; }; done
+[ -n "$py" ] || { echo "acdd-scan: no Python 3 runs here, so this commit is not scanned for secrets" >&2; exit 0; }
+"$py" "$(dirname "$0")/acdd-scan" --staged || exit 1
 SCAN
 chmod +x "$hooks/acdd-scan" "$hooks/pre-commit"
 "$hooks/pre-commit" && echo "commit scan installed in $hooks"
@@ -55,14 +57,14 @@ chmod +x "$hooks/acdd-scan" "$hooks/pre-commit"
 
 They put the scan where git looks for its hooks: `.git/hooks/acdd-scan` and `.git/hooks/pre-commit`, unless the repo keeps its hooks somewhere else. The scan is copied, not linked, because the plugin's folder changes with every update. Both files are made executable, because git passes over a hook that is not and the commit goes through unscanned. A `pre-commit` hook that is already there keeps its lines and gets these two after them; if it ends by leaving (`exit`, `exec`), move the two lines above that. The last line runs the hook once and prints `commit scan installed` when it works; if it does not print that, fix it before going on. The scan prints where a hit is and not the secret itself.
 
-Where `python3` does not run, the hook says so at each commit and lets the commit through, as the plugin's own hooks step aside there. Tell the owner in one sentence that commits are not scanned for secrets until Python 3 is installed.
+Where no Python 3 runs under any of the three names, the hook says so at each commit and lets the commit through, as the plugin's own hooks step aside there. Tell the owner in one sentence that commits are not scanned for secrets until Python 3 is installed.
 
 When the work folder is one folder of a bigger repository, the hook would run for every commit in that repository and not only for this folder's. That changes how other people's work there is committed, so it is the owner's call: open an ask with your pick and carry on, with the scan installed in the mission folder meanwhile.
 
 On a yes, the hook line there names the two env files, each by its full path. The hook starts at the top of the repository, above `.mission`, so without them the scan would know the key and token shapes and none of the values:
 
 ```
-"$(dirname "$0")/acdd-scan" --staged --env "<mission folder>/.env" --env "<work folder>/.env" || exit 1
+"${py:-python3}" "$(dirname "$0")/acdd-scan" --staged --env "<mission folder>/.env" --env "<work folder>/.env" || exit 1
 ```
 
 ## The order of writing

@@ -614,15 +614,29 @@ class ExamplesAreReadByTheCode(unittest.TestCase):
         # a launcher that is there and cannot run Python, as on a new Windows machine
         stub = self.tmp / "launcher"
         stub.mkdir()
-        (stub / "python3").write_text("#!/bin/sh\necho 'python3 is not installed' >&2\nexit 49\n",
-                                      encoding="utf-8")
-        os.chmod(str(stub / "python3"), 0o755)
+        for name in ("python3", "python", "py"):
+            (stub / name).write_text("#!/bin/sh\necho 'python3 is not installed' >&2\nexit 49\n",
+                                     encoding="utf-8")
+            os.chmod(str(stub / name), 0o755)
         without = dict(self.env, PATH=str(stub) + os.pathsep + self.env["PATH"])
         (self.m / "facts" / "note.md").write_text("a clean note\n", encoding="utf-8")
         self.git("add", "-A")
         done = self.git("commit", "-q", "-m", "a note", env=without)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("not scanned", done.stderr)
+
+    def test_a_python_that_answers_to_another_name_scans_the_commit(self):
+        # 2026-12-17: the usual Windows installer gives `python` and `py` and no `python3`
+        self.scan_repo()
+        self.install_scan()
+        stub = self.tmp / "other name"
+        stub.mkdir()
+        (stub / "python3").write_text("#!/bin/sh\nexit 49\n", encoding="utf-8")
+        (stub / "python").write_text('#!/bin/sh\nexec "%s" "$@"\n' % sys.executable, encoding="utf-8")
+        for name in ("python3", "python"):
+            os.chmod(str(stub / name), 0o755)
+        other = dict(self.env, PATH=str(stub) + os.pathsep + self.env["PATH"])
+        self.refused(self.commit_a_secret(env=other))
 
     def test_the_hook_line_of_a_bigger_repository_knows_the_values_of_both_env_files(self):
         # the line shown for one folder of a bigger repository, with the two
@@ -1530,3 +1544,35 @@ class UpdatesAndReports(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhatInitDoesWithWhatIsAlreadyThere(unittest.TestCase):
+    """2026-12-17. The seed says to write CLAUDE.md as one line; in a folder
+    that was not a repo yet, the notes it held then have no copy."""
+
+    def test_a_root_file_already_there_is_kept(self):
+        text = " ".join(INIT.read_text(encoding="utf-8").split())
+        self.assertIn("An `AGENTS.md` or `CLAUDE.md` that is already there, in any letter case, is not written over",
+                      text)
+        self.assertIn("commit it as it is first", text)
+
+    def test_init_in_a_folder_that_is_already_a_mission_adds_a_goal_and_stops(self):
+        text = " ".join(INIT.read_text(encoding="utf-8").split())
+        self.assertIn("If the folder already holds `facts/pointers.md` or a `.mission` file, it is a mission", text)
+        self.assertIn("write the new goal as one file in `goals/` and stop", text)
+
+    def test_says_what_to_do_where_python_has_another_name(self):
+        text = " ".join(INIT.read_text(encoding="utf-8").split())
+        self.assertIn("`python3`, then `python`, then `py`", text)
+
+
+class AReportIsSearchedForTheMissionsOwnWords(unittest.TestCase):
+    """2026-12-17. Since 0.7.0 the guard's question names the thing and its
+    recipients, and the report form asks for ACDD's own words."""
+
+    def test_the_report_is_searched_by_command_before_the_owner_reads_it(self):
+        text = " ".join((ROOT / "skills" / "report" / "SKILL.md").read_text(encoding="utf-8").split())
+        for part in ("the name of the home folder", "the mission's path", "every address",
+                     "before the owner reads it"):
+            self.assertIn(part, text, part)
+

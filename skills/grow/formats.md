@@ -50,7 +50,7 @@ never: mail tool:mcp__mail__send* to=*@current-employer.example
 - No `allow:` is applied in a session that has read other people's text (a pointer with `others-text: yes`, a web page, a web search). A `never:` still refuses.
 - With nothing authorized yet the file holds a title line and nothing else.
 
-**`goals/<date>-<slug>.md`**: `key: value` lines; other lines are left alone as the owner's words.
+**`goals/<date>-<slug>.md`**: `key: value` lines; other lines are left alone as the owner's words. A block between two `---` lines at the very top may hold keys for another reader; those count only where the lines below it do not have them. A `CLAUDE.md`, `AGENTS.md`, `CONTEXT.md`, `README.md`, `index.md` or `log.md` in `goals/`, `asks/` or `facts/` is not read as a goal, an ask or a fact. The two lists above take no such block: a line hidden in one would silently not apply.
 
 ```
 target: body fat at 15%

@@ -1987,6 +1987,9 @@ class GuardLog(Base):
         self.assertEqual((got["first"], got["last"]), (TODAY, TODAY))
 
 
+INIT_TEXT = (ROOT / "skills" / "init" / "SKILL.md").read_text(encoding="utf-8")
+
+
 class HooksFile(unittest.TestCase):
     def test_the_outward_guard_is_called_for_the_web_tools(self):
         hooks = json.loads((ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
@@ -2046,6 +2049,53 @@ class TheCommandsInTheHooksFile(Base):
         (stub / "python3").chmod(0o755)
         for command in self.commands():
             done = self.run_line(command, str(stub))
+            self.assertEqual((done.returncode, done.stdout), (0, ""), command + done.stderr)
+
+    def shim(self, folder, name, body=None):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(body or '#!/bin/sh\nexec "%s" "$@"\n' % sys.executable, encoding="utf-8")
+        (folder / name).chmod(0o755)
+
+    def test_a_python_that_answers_to_another_name_is_used(self):
+        # 2026-12-17: the usual Windows installer gives `python` and `py` and no `python3`
+        for name in ("python", "py"):
+            only = self.tmp / ("only " + name)
+            self.shim(only, name)
+            answers = {}
+            for command in self.commands():
+                done = self.run_line(command, str(only))
+                self.assertEqual(done.returncode, 0, name + done.stderr)
+                answers[re.search(r"/bin/(acdd-[a-z-]+)", command).group(1)] = done.stdout
+            self.assertIn('"ask"', answers["acdd-outward-guard"], name)
+            self.assertIn("ACDD index", answers["acdd-status"], name)
+
+    def test_the_windows_launcher_is_told_not_to_look_for_python3_on_the_path(self):
+        # launchers 3.11.0 to 3.12.1 read the script's first line, find the Store's
+        # stand-in for python3 on the path and start that: every call would be blocked
+        probe = self.tmp / "probe"
+        self.shim(probe, "py", '#!/bin/sh\n[ "$PYLAUNCHER_NO_SEARCH_PATH" = 1 ] || exit 49\nexec "%s" "$@"\n' % sys.executable)
+        for command in self.commands():
+            done = self.run_line(command, str(probe))
+            self.assertEqual(done.returncode, 0, command + done.stderr)
+        self.assertIn("PYLAUNCHER_NO_SEARCH_PATH=1", INIT_TEXT)
+
+    def test_python_3_8_is_still_taken(self):
+        # 0.7.0 ran there, and passing it over would switch the guards off without a word
+        for command in self.commands():
+            self.assertIn("sys.version_info < (3, 8)", command)
+
+    def test_a_python_too_old_is_passed_over_for_the_next_name(self):
+        # a `python` that is Python 2 must not be handed a guard: it would crash and block every call
+        old = "#!/bin/sh\nexit 1\n"
+        mixed = self.tmp / "old then new"
+        self.shim(mixed, "python3", old)
+        self.shim(mixed, "python")
+        done = self.run_line([c for c in self.commands() if "acdd-status" in c][0], str(mixed))
+        self.assertIn("ACDD index", done.stdout, done.stderr)
+        alone = self.tmp / "old alone"
+        self.shim(alone, "python", old)
+        for command in self.commands():
+            done = self.run_line(command, str(alone))
             self.assertEqual((done.returncode, done.stdout), (0, ""), command + done.stderr)
 
     def test_a_guard_that_crashes_still_blocks(self):

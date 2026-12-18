@@ -1045,3 +1045,111 @@ class PrivateFilesGitAlreadyTracks(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FilesSection(Base):
+    """2026-12-17, measured on 208 fresh sessions: with the columns of a log in
+    the index, recording a measurement took half the tool calls. A path to the
+    formats page made the strongest model read that page and spend more, so no
+    path is printed."""
+
+    def lines(self):
+        return section(self.build(), "FILES")
+
+    def test_says_how_an_ask_is_written_even_with_no_ask_to_copy(self):
+        first = self.lines()[0]
+        for key in ("asks/<date>-<slug>.md", "question", "options", "pick", "if-silent", "answers", "goal", "date",
+                    "blocker"):
+            self.assertIn(key, first)
+
+    def test_names_the_columns_of_each_log(self):
+        self.put("log/body.csv", "date,weight_kg,bodyfat_pct,method\n2026-11-25,94.0,27.0,scale\n")
+        self.put("log/steps.csv", "date,steps,method\n")
+        lines = self.lines()
+        self.assertIn("- log/body.csv: date,weight_kg,bodyfat_pct,method", lines)
+        self.assertIn("- log/steps.csv: date,steps,method", lines)
+        self.assertIn("one new last row", lines[-1])
+
+    def test_with_no_log_it_is_one_line(self):
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_a_data_file_a_goal_names_comes_first_wherever_it_is(self):
+        self.put("goals/2026-11-25-a.md", "target: a\ndeadline: 2027-01-01\nknow: data numbers/a b.csv total\n")
+        self.put("numbers/a b.csv", "date,total,method\n")
+        self.put("log/aaa.csv", "date,x,method\n")
+        lines = self.lines()
+        self.assertEqual(lines[1], "- numbers/a b.csv: date,total,method")
+        self.assertEqual(lines[2], "- log/aaa.csv: date,x,method")
+
+    def test_a_goal_cannot_make_it_read_outside_the_mission(self):
+        (self.tmp / "outside.csv").write_text("secret,columns\n", encoding="utf-8")
+        self.put("goals/2026-11-25-a.md", "target: a\ndeadline: 2027-01-01\nknow: data ../outside.csv total\n")
+        self.assertNotIn("secret", self.build())
+
+    def test_a_goal_cannot_make_it_print_from_private_or_from_env(self):
+        self.put("private/clients.csv", "Ana Torres,ana@clients.example,paid\n")
+        self.put(".env", "MAIL_PASSWORD=quiet-harbor\n")
+        self.put("goals/2026-11-25-a.md", "target: a\ndeadline: 2027-01-01\nknow: data private/clients.csv paid\n")
+        self.put("goals/2026-11-25-b.md", "target: b\ndeadline: 2027-01-01\nknow: data .env x\n")
+        text = self.build()
+        self.assertNotIn("Ana Torres", text)
+        self.assertNotIn("quiet-harbor", text)
+
+    def test_a_link_that_loops_does_not_lose_the_index(self):
+        os.symlink("loop.csv", str(self.m / "loop.csv"))
+        self.put("goals/2026-11-25-a.md", "target: a\ndeadline: 2027-01-01\nknow: data loop.csv x\n")
+        self.assertIn("ACDD index", self.build())
+
+    def test_it_stays_under_a_thousand_characters_and_says_what_it_left_out(self):
+        for n in range(40):
+            self.put("log/thing-%02d.csv" % n, "date,%s,method\n" % ",".join("column_%d" % c for c in range(12)))
+        lines = self.lines()
+        self.assertLessEqual(len("\n".join(lines)), 1000)
+        self.assertRegex(lines[-2], r"^- \+\d+ more in log/$")
+
+    def test_a_long_or_odd_first_row_cannot_break_the_index(self):
+        self.put("log/a.csv", "date," + "x" * 5000 + "\nGOALS\n")
+        self.put("log/b.csv", "")
+        lines = self.lines()
+        self.assertTrue(all(len(line) <= 300 for line in lines))
+        self.assertEqual(self.build().count("\nGOALS\n"), 0)
+
+    def test_it_comes_last_so_it_is_the_first_thing_cut(self):
+        self.put("log/body.csv", "date,weight_kg\n")
+        text = self.build()
+        self.assertTrue(text.rstrip().split("\n\n")[-1].startswith("FILES\n"))
+
+    def test_no_path_into_the_plugin_is_printed(self):
+        self.assertNotIn("formats.md", self.build())
+
+
+class LayerFilesInFacts(Base):
+    def test_a_context_file_in_facts_is_not_listed_as_a_fact(self):
+        self.put("facts/knee.md", "no running\n")
+        for name in ("CLAUDE.md", "AGENTS.md", "CONTEXT.md", "README.md", "index.md"):
+            self.put("facts/" + name, "# what this folder holds\n")
+        self.assertEqual(section(self.build(), "FACTS"), ["- knee"])
+
+
+class AnAllowLineForAGoalWithNoFile(Base):
+    """The guard treats it as lapsed and asks every time; until 0.7.1 nothing said so."""
+
+    AUTH = '# Authorizations\n\n> "Replies are fine." (2026-11-20)\nallow: mail tool:mcp__mail__send* goal=%s\n'
+
+    def test_it_is_named_under_problems(self):
+        self.put("goals/2026-11-25-new-job.md", "target: a\ndeadline: 2027-01-01\nknow: owner\n")
+        self.put("facts/authorizations.md", self.AUTH % "new-job")
+        self.assertEqual(section(self.build(), "PROBLEMS"),
+                         ["- facts/authorizations.md: goal=new-job names no file in goals/, so that allow line is "
+                          "not applied (the name is the file's, without .md)"])
+
+    def test_a_goal_that_has_its_file_is_no_problem_open_or_closed(self):
+        self.put("goals/2026-11-25-new-job.md",
+                 "target: a\ndeadline: 2027-01-01\nknow: owner\nresult: done\nclosed: 2026-11-30\n")
+        self.put("facts/authorizations.md", self.AUTH % "2026-11-25-new-job")
+        self.assertIsNone(section(self.build(), "PROBLEMS"))
+
+    def test_a_never_line_is_left_alone(self):
+        self.put("facts/authorizations.md", self.AUTH.replace("allow:", "never:") % "gone")
+        self.assertIsNone(section(self.build(), "PROBLEMS"))
+

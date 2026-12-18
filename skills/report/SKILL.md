@@ -26,7 +26,7 @@ What I expected: No prompt. Nothing left the machine.
 ACDD's own words: "This goes out through '<pointer>' and no authorization covers it."
 Where: outward guard
 How to see it again: a pointer with `reach: host:docs.example`, then `grep docs.example README.md`.
-Version: plugin 0.7.0, Claude Code 2.1.334, macOS
+Version: plugin 0.7.1, Claude Code 2.1.334, macOS
 ```
 
 - `Where` is one of: outward guard, guard-the-check, index, scan, init, grow, status, settings, update, report, other.
@@ -39,6 +39,12 @@ Version: plugin 0.7.0, Claude Code 2.1.334, macOS
 No name of the owner or of anybody else. No mail address, host, link or account that is real. No path that shows a name. Nothing of the goal, of `facts/`, of `private/` or of the owner's words. No content of the owner's files. No secret, and no part of one.
 
 Put a word in angle brackets where one of these stood (`<a recipient>`, `<the mission folder>`), or a made-up `.example` name. If the problem cannot be told without them, tell less.
+
+ACDD's own messages carry such words: the guard's question names the thing and who receives it, and a problem line names a path. So before the owner reads it, search the report by command for the name of the home folder, the mission's path, every address and host in `facts/pointers.md` and `facts/authorizations.md`, and each pointer's name, and replace what is found:
+
+```
+grep -n -i -F -e "<the home folder's name>" -e "<the mission's path>" -e "<an address>" "asks/<the file>"
+```
 
 ## Send it on the owner's yes
 

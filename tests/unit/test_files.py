@@ -519,3 +519,58 @@ class Asks(Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FilesThatAreNotRecords(Base):
+    """2026-12-17: a context file placed in a folder of records (a CLAUDE.md at
+    every layer, an index.md) was read as a broken goal or ask."""
+
+    def test_a_layer_file_in_goals_or_asks_is_not_a_record(self):
+        self.put("goals/2026-11-25-a.md", "target: a\ndeadline: 2027-01-01\nknow: owner\n")
+        self.put("asks/2026-11-26-a.md", "question: a?\n")
+        for name in ("CLAUDE.md", "claude.md", "AGENTS.md", "CONTEXT.md", "README.md", "index.md", "log.md"):
+            for folder in ("goals", "asks"):
+                self.put("%s/%s" % (folder, name), "# what this folder holds\n")
+            goals, goal_problems = files.load_goals(self.m)
+            asks, ask_problems = files.load_asks(self.m)
+            self.assertEqual(([g.slug for g in goals], goal_problems), (["2026-11-25-a"], []), name)
+            self.assertEqual(([a.slug for a in asks], ask_problems), (["2026-11-26-a"], []), name)
+            for folder in ("goals", "asks"):
+                (self.m / folder / name).unlink()
+
+
+class AHeaderAboveTheLines(Base):
+    """A block between two `---` lines at the top. Its keys count only where
+    the lines below it do not have them, so a `date:` written for another
+    reader cannot replace the ask's own."""
+
+    def test_the_lines_below_win_over_the_header(self):
+        self.put("asks/2026-11-26-a.md",
+                 "---\ntype: ask\ndate: 2026-12-17T10:00:00Z\n---\nquestion: a?\ndate: 2026-11-27\n")
+        asks, problems = files.load_asks(self.m)
+        self.assertEqual(problems, [])
+        self.assertEqual(asks[0].date, date(2026, 11, 27))
+
+    def test_a_goal_written_whole_in_the_header_is_read(self):
+        self.put("goals/2026-11-25-a.md",
+                 '---\ntype: goal\ntarget: "body fat at 15%"\ndeadline: \'2027-05-25\'\nknow: owner\n---\n\n# Notes\n')
+        goals, problems = files.load_goals(self.m)
+        self.assertEqual(problems, [])
+        self.assertEqual((goals[0].target, goals[0].deadline), ("body fat at 15%", date(2027, 5, 25)))
+
+    def test_a_result_in_the_header_does_not_close_a_goal_whose_lines_say_otherwise(self):
+        self.put("goals/2026-11-25-a.md",
+                 "---\ntitle: a\n---\ntarget: a\ndeadline: 2027-01-01\nknow: owner\n")
+        goals, problems = files.load_goals(self.m)
+        self.assertEqual((problems, goals[0].closed, goals[0].result), ([], None, None))
+
+    def test_a_header_that_never_closes_is_only_lines(self):
+        self.put("asks/2026-11-26-a.md", "---\nquestion: a?\n")
+        asks, problems = files.load_asks(self.m)
+        self.assertEqual((asks[0].question, problems), ("a?", []))
+
+    def test_the_two_lists_stay_strict(self):
+        # a `never:` hidden in a header would silently not apply, so a header there is named as a problem
+        self.put("facts/pointers.md", "---\ntype: pointers\n---\n## mail\nwhat: the mailbox\n")
+        self.assertTrue(files.load_pointers(self.m)[1])
+

@@ -28,9 +28,9 @@ You need:
 
 - **An agent with file and shell access.** The files work with any such agent. The guards work only in Claude Code, version **2.1.295** or later: that is the first version with the block-on-failure option for hooks, and without it a guard that crashes or times out lets the call through.
 - **git.** The index, the commit-time secret scan and the history all rest on it.
-- **Python 3.9 or later** as `python3`, for the plugin's scripts. They use the standard library only, so there is nothing else to install. Where `python3` does not run, the hooks step aside: you have the files and the written rules, and no index and no guards. The commit-time scan steps aside as well, and says at each commit that it was not scanned.
+- **Python 3.9 or later**, for the plugin's scripts. The hooks try `python3`, then `python`, then `py`, and take the first that is Python 3.8 or later (3.8 is taken because earlier versions ran there; the tests run on 3.9 and 3.14). They use the standard library only, so there is nothing else to install. Where `python3` does not run, the hooks step aside: you have the files and the written rules, and no index and no guards. The commit-time scan steps aside as well, and says at each commit that it was not scanned.
 
-What it has been tested on: the unit tests pass on macOS with Python 3.9 and 3.14, and the plugin passes `claude plugin validate . --strict` on Claude Code 2.1.333. The tests drive the hooks with the same kind of JSON the harness sends them. Linux has not been run. Windows has not been run either, though the tests read and print text under a Windows code page set by hand: there the harness starts the hooks through Git Bash, so it needs Git for Windows and a Python that answers to `python3`, and the harness's sandbox does not exist on Windows. A whole mission run in a live session, from install to a shipped result, has not been measured yet.
+What it has been tested on: the unit tests pass on macOS with Python 3.9 and 3.14, and the plugin passes `claude plugin validate . --strict` on Claude Code 2.1.333. The tests drive the hooks with the same kind of JSON the harness sends them. Linux has not been run. Windows has not been run either, though the tests read and print text under a Windows code page set by hand: there the harness starts the hooks through Git Bash, so it needs Git for Windows and a Python under one of the three names (the second and third were added for Windows and have been run only on a Mac, with a stand-in), and the harness's sandbox does not exist on Windows. A whole mission run in a live session, from install to a shipped result, has not been measured yet.
 
 Install the plugin:
 
@@ -146,4 +146,4 @@ Nothing stops the work except these. Everything else goes ahead on the agent's p
 
 ## Status
 
-Version 0.7.0, under the MIT licence: see [LICENSE](LICENSE).
+Version 0.7.1, under the MIT licence: see [LICENSE](LICENSE).
